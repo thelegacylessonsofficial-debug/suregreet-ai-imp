@@ -272,6 +272,10 @@ function extractJsonLdSignals($) {
     founderName: null,
     openingHours: [],
     name: null,
+    streetAddress: null,
+    addressLocality: null,
+    addressRegion: null,
+    addressCountry: null,
   };
   if (!$) return result;
 
@@ -291,6 +295,20 @@ function extractJsonLdSignals($) {
     if (!result.founderName && node.founder) {
       const fName = typeof node.founder === 'string' ? node.founder : node.founder.name;
       if (fName && typeof fName === 'string' && fName.length < 40) result.founderName = fName.trim();
+    }
+    if (node.address && typeof node.address === 'object') {
+      if (!result.streetAddress && typeof node.address.streetAddress === 'string') {
+        result.streetAddress = node.address.streetAddress.trim();
+      }
+      if (!result.addressLocality && typeof node.address.addressLocality === 'string') {
+        result.addressLocality = node.address.addressLocality.trim();
+      }
+      if (!result.addressRegion && typeof node.address.addressRegion === 'string') {
+        result.addressRegion = node.address.addressRegion.trim();
+      }
+      if (!result.addressCountry && typeof node.address.addressCountry === 'string') {
+        result.addressCountry = node.address.addressCountry.trim();
+      }
     }
     if (node.aggregateRating && typeof node.aggregateRating === 'object') {
       const rc = parseInt(String(node.aggregateRating.reviewCount || node.aggregateRating.ratingCount || '').replace(/,/g, ''), 10);
@@ -447,9 +465,11 @@ function parseDomSnapshot(html, activeUrl) {
   let hasGmb = false;
   let hasInstagram = false;
   let hasFacebook = false;
+  let hasLinkedin = false;
   let gmbUrl = null;
   let igUrl = null;
   let fbUrl = null;
+  let linkedinUrl = null;
   const subUrls = new Set();
 
   $('a[href]').each((_, el) => {
@@ -464,6 +484,9 @@ function parseDomSnapshot(html, activeUrl) {
     } else if (!hasFacebook && /facebook\.com\/[a-zA-Z0-9._-]+/i.test(href) && !/(sharer|tr\?|facebook\.com\/share)/i.test(href)) {
       hasFacebook = true;
       fbUrl = href;
+    } else if (!hasLinkedin && /linkedin\.com\/(?:in|company)\/[a-zA-Z0-9._-]+/i.test(href)) {
+      hasLinkedin = true;
+      linkedinUrl = href;
     }
     if (subUrls.size < 4 && /\b(about|about-us|our-team|team|leadership|contact|contact-us)\b/i.test(href)) {
       try {
@@ -474,6 +497,9 @@ function parseDomSnapshot(html, activeUrl) {
       } catch (e) {}
     }
   });
+
+  const hasFleetPhotos =
+    $('img[alt*="truck" i], img[alt*="van" i], img[alt*="fleet" i], img[alt*="team" i], img[src*="truck" i], img[src*="fleet" i], img[src*="team" i]').length > 0;
 
   const locLinkCount = $('a[href*="/locations/"], a[href*="/our-locations"], a[href*="/branches/"], a[href*="/offices/"]').length;
   let hasHtmlFormTag = false;
@@ -497,8 +523,9 @@ function parseDomSnapshot(html, activeUrl) {
     h1Text,
     emails,
     phones,
+    hasFleetPhotos,
     social: {
-      hasGmb, gmbUrl, hasInstagram, igUrl, hasFacebook, fbUrl,
+      hasGmb, gmbUrl, hasInstagram, igUrl, hasFacebook, fbUrl, hasLinkedin, linkedinUrl,
       summary: hasGmb ? 'GMB Verified' : hasInstagram || hasFacebook ? 'Social Active' : 'Organic Direct',
     },
     locLinkCount,
@@ -715,6 +742,20 @@ export async function scrapeClinicWebsite(inputUrl, options = {}) {
 
   const multiLocation = detectMultiLocation(chainMatchHomepage ? 'our locations ' + visibleText : visibleText, locLinkCount, activeUrl, clinicName);
   const hasLiveScheduler = hasLiveSchedulerHome || hasLiveSchedulerInText(visibleText);
+  const streetMatch = visibleText.match(
+    /\b\d{1,5}\s+(?:[NSEW]\.?\s+)?[A-Z][a-zA-Z0-9.\s]{2,28}\s+(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Way|Ln|Lane|Ct|Court|Pkwy|Parkway|Hwy|Highway|Pl|Place|Cir|Circle)\b/
+  );
+  const streetAddress = jsonLd.streetAddress || (streetMatch ? streetMatch[0].trim() : null);
+  const hasFleetPhotos = Boolean(snap?.hasFleetPhotos) || /\b(?:our\s+fleet|our\s+trucks|service\s+trucks|our\s+team|meet\s+the\s+team)\b/i.test(visibleText);
+  const cleanOwnerRaw = String(doctorName || '').replace(/\s*\([^)]+\)\s*/g, '').trim();
+  const isOwnerPlaceholder = !cleanOwnerRaw || /owner\s*\/\s*operations|operations lead|team at|medical director/i.test(cleanOwnerRaw);
+  const ownerParts = isOwnerPlaceholder ? [] : cleanOwnerRaw.split(/\s+/);
+  const firstName = ownerParts[0] || '';
+  const lastName = ownerParts.slice(1).join(' ') || '';
+  const ownerTitle = !isOwnerPlaceholder
+    ? (String(doctorName || '').includes('(Founder)') ? 'Founder' : 'Owner')
+    : '';
+  const cityParts = String(effectiveCity || '').split(',').map((s) => s.trim());
 
   return {
     success: true,
@@ -723,17 +764,28 @@ export async function scrapeClinicWebsite(inputUrl, options = {}) {
     clinicName,
     shortClinicName: getShortBusinessName(clinicName),
     doctorName: doctorName || null,
+    firstName,
+    lastName,
+    ownerTitle,
     salutation: formatSalutation(doctorName, clinicName, isTradeSite ? 'hvac' : 'medspa'),
     email: primaryEmail,
     allEmails: Array.from(rawEmails).slice(0, 6),
     phone: primaryPhone,
+    allPhones: Array.from(rawPhones).slice(0, 4),
     city: city || 'US',
+    state: jsonLd.addressRegion || cityParts[1] || '',
+    country: jsonLd.addressCountry || 'US',
+    streetAddress,
+    hasFleetPhotos,
     treatment: primaryTreatment,
     allTreatments: detectedTreatments,
     adSignals,
     stackText,
     multiLocation,
     socialSignals,
+    linkedinUrl: socialSignals.linkedinUrl || null,
+    fbUrl: socialSignals.fbUrl || null,
+    igUrl: socialSignals.igUrl || null,
     jsonLd,
     hasHtmlForm,
     hasLiveScheduler,

@@ -12,6 +12,7 @@ import {
   getNextCascadeCity,
 } from '../services/leadHunterService.js';
 import { DEFAULT_QUALIFY_THRESHOLD } from '../services/qualifierService.js';
+import { formatLeads20ColTsv, formatLeads20ColCsv } from '../services/googleSheets.js';
 import { runDigitalAudit, auditAndSaveProspect } from '../services/auditorService.js';
 import { deleteProspect, getProspectById, addProspect, updateProspect } from '../services/outreachService.js';
 import { renderSaasShell, getSvgIcon } from '../views/saasLayout.js';
@@ -365,6 +366,26 @@ scraperRouter.get('/cascade', (req, res) => {
   });
 });
 
+// 4f. Export qualified Grade A & B leads in exact 20-column Master Google Sheet format
+scraperRouter.post('/export-sheet', (req, res) => {
+  const { leads } = req.body || {};
+  if (!Array.isArray(leads)) {
+    return res.status(400).json({ success: false, message: 'Field "leads" array is required' });
+  }
+  const qualifiedLeads = leads.filter((l) => Boolean(l?.qualification?.qualified && Number(l?.qualification?.score) >= 60));
+  const tsv = formatLeads20ColTsv(qualifiedLeads, { includeHeader: true });
+  const tsvNoHeader = formatLeads20ColTsv(qualifiedLeads, { includeHeader: false });
+  const csv = formatLeads20ColCsv(qualifiedLeads);
+  return res.json({
+    success: true,
+    count: qualifiedLeads.length,
+    excludedCount: leads.length - qualifiedLeads.length,
+    tsv,
+    tsvNoHeader,
+    csv,
+  });
+});
+
 // 5. Digital Auditor (Run diagnostic audit on any URL or prospect)
 scraperRouter.post('/audit', async (req, res) => {
   const { url, prospectId, niche } = req.body || {};
@@ -440,6 +461,11 @@ scraperRouter.get('/dashboard', (req, res) => {
       </div>
 
       <div class="flex items-center gap-2.5 flex-wrap shrink-0">
+        <a href="https://docs.google.com/spreadsheets/d/10OJUZYryJY8KXTY_tX_Nst97_epRc1fo8C0jNQR7pFI/edit" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--accent-emerald)] border border-[var(--border-subtle)] text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" title="Open your 20-Column Lead Sourcing Google Sheet">
+          ${getSvgIcon('table', 'w-3.5 h-3.5')}
+          <span>Master Sheet</span>
+          ${getSvgIcon('external', 'w-3 h-3 opacity-75')}
+        </a>
         <a href="https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&media_type=all&q=HVAC%20Carmel%2C%20IN" id="topMetaAdsBtn" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--accent-cyan)] border border-[var(--border-subtle)] text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500" title="Open live Meta Ads Library for the active trade and city">
           ${getSvgIcon('globe', 'w-3.5 h-3.5')}
           <span>Meta Ads Library</span>
@@ -551,31 +577,31 @@ scraperRouter.get('/dashboard', (req, res) => {
       <div id="rubricPanel" class="hidden border-t border-[var(--border-subtle)] pt-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
         <div class="bg-[var(--bg-card-subtle)] rounded-xl border border-[var(--border-subtle)] p-4 space-y-2.5">
           <div class="flex items-center justify-between">
-            <h3 class="font-bold text-[var(--text-primary)]">Hard Must-Haves &amp; Auto-Blocklist</h3>
-            <span class="text-[10px] font-mono text-rose-500 uppercase">Any NO = Instant Skip</span>
+            <h3 class="font-bold text-[var(--text-primary)]">Part 1: Instant Disqualifiers (0 Pts)</h3>
+            <span class="text-[10px] font-mono text-rose-500 uppercase">Auto-Reject Before Scoring</span>
           </div>
           <ul class="space-y-1.5 text-[var(--text-secondary)]">
-            <li class="flex items-center justify-between gap-2"><span>1. US Residential Service Only</span><span class="font-mono text-[11px] text-[var(--accent-emerald)]">No Commercial</span></li>
-            <li class="flex items-center justify-between gap-2"><span>2. Goldilocks Fleet (2-15 Trucks / 20-500 Rev)</span><span class="font-mono text-[11px] text-[var(--accent-emerald)]">&gt;500 &amp; &lt;15 Blocked</span></li>
-            <li class="flex items-center justify-between gap-2"><span>3. 100% Independent Owner</span><span class="font-mono text-[11px] text-[var(--accent-emerald)]">PE / AI Blocked</span></li>
-            <li class="flex items-center justify-between gap-2"><span>4. Active Phone + Verified Owner Name</span><span class="font-mono text-[11px] text-[var(--accent-emerald)]">No Generic Only</span></li>
-            <li class="flex items-center justify-between gap-2"><span>5. Compatible Stack (GCal/HCP/Jobber/GHL)</span><span class="font-mono text-[11px] text-[var(--accent-emerald)]">No Affiliates</span></li>
-            <li class="flex items-center justify-between gap-2"><span>6. Verifiable Intake Friction</span><span class="font-mono text-[11px] text-[var(--accent-emerald)]">Form / 5 PM Gap</span></li>
+            <li class="flex items-center justify-between gap-2"><span>1. Review Count &lt;15 or &gt;500</span><span class="font-mono text-[11px] text-rose-400">0 Pts</span></li>
+            <li class="flex items-center justify-between gap-2"><span>2. Google Rating &lt; 4.0 Stars</span><span class="font-mono text-[11px] text-rose-400">0 Pts</span></li>
+            <li class="flex items-center justify-between gap-2"><span>3. No Phone or Broken Website</span><span class="font-mono text-[11px] text-rose-400">0 Pts</span></li>
+            <li class="flex items-center justify-between gap-2"><span>4. Inactive (&gt;6mo review or Closed)</span><span class="font-mono text-[11px] text-rose-400">0 Pts</span></li>
+            <li class="flex items-center justify-between gap-2"><span>5. Wrong Category (Commercial/Wholesale/Parts)</span><span class="font-mono text-[11px] text-rose-400">0 Pts</span></li>
+            <li class="flex items-center justify-between gap-2"><span>6. PE / Franchises / Addressless Brokers</span><span class="font-mono text-[11px] text-rose-400">0 Pts</span></li>
           </ul>
         </div>
         <div class="bg-[var(--bg-card-subtle)] rounded-xl border border-[var(--border-subtle)] p-4 space-y-2.5">
           <div class="flex items-center justify-between">
-            <h3 class="font-bold text-[var(--text-primary)]">100-Point Matrix &amp; Action Tiers</h3>
-            <span class="text-[10px] font-mono text-[var(--accent-cyan)]">80+ Tier A | 60-79 Tier B</span>
+            <h3 class="font-bold text-[var(--text-primary)]">Part 2 &amp; 3: Google Maps 100-Pt Matrix</h3>
+            <span class="text-[10px] font-mono text-[var(--accent-cyan)]">80+ Grade A | 60-79 Grade B</span>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[var(--text-secondary)]">
-            <div class="flex justify-between"><span>A. Pain Signals (Test Call/Form/Hrs)</span><span class="font-mono font-semibold text-[var(--text-primary)]">35 pts</span></div>
-            <div class="flex justify-between"><span>B. Fit &amp; Urgency (Fleet/Ads/Climate)</span><span class="font-mono font-semibold text-[var(--text-primary)]">25 pts</span></div>
-            <div class="flex justify-between"><span>C. Ability to Buy (3+ Yrs &amp; High-Ticket)</span><span class="font-mono font-semibold text-[var(--text-primary)]">20 pts</span></div>
-            <div class="flex justify-between"><span>D. Stack &amp; Owner Reachability</span><span class="font-mono font-semibold text-[var(--text-primary)]">20 pts</span></div>
+            <div class="flex justify-between"><span>1. Fleet &amp; Reputation (Revs/Stars)</span><span class="font-mono font-semibold text-[var(--text-primary)]">25 pts</span></div>
+            <div class="flex justify-between"><span>2. Pain &amp; Hours (5PM/Form/Reviews)</span><span class="font-mono font-semibold text-[var(--text-primary)]">35 pts</span></div>
+            <div class="flex justify-between"><span>3. Paid Ads / Pixel &amp; Weather</span><span class="font-mono font-semibold text-[var(--text-primary)]">20 pts</span></div>
+            <div class="flex justify-between"><span>4. Local Line, Shop Photos, Email</span><span class="font-mono font-semibold text-[var(--text-primary)]">20 pts</span></div>
           </div>
           <div class="pt-1.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] font-mono">
-            Tier A (80-100): Dial + Custom PAS | Tier B (60-79): 4-Step Cadence | Tier C (&lt;60): Deleted
+            Grade A (80-100): Sheet #1 Mystery+Cold Call | Grade B (60-79): Sheet #2 4-Step | Grade C (0-59): Auto-Discard
           </div>
         </div>
       </div>
@@ -640,10 +666,20 @@ scraperRouter.get('/dashboard', (req, res) => {
           <button type="button" id="filterQualifiedBtn" onclick="setResultFilter('qualified')" class="result-filter-btn px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium cursor-pointer transition">Qualified (0)</button>
           <button type="button" id="filterDisqualifiedBtn" onclick="setResultFilter('disqualified')" class="result-filter-btn px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium cursor-pointer transition">Disqualified (0)</button>
         </div>
-        <a href="/outreach/prospects${keyParam}" class="text-xs font-semibold text-[var(--accent-emerald)] hover:underline inline-flex items-center gap-1">
-          <span>Open Pipeline CRM</span>
-          ${getSvgIcon('arrowRight', 'w-3 h-3')}
-        </a>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" onclick="exportSheetRows('tsv')" class="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-[var(--accent-emerald)] border border-emerald-500/30 text-xs font-bold transition inline-flex items-center gap-1.5 cursor-pointer" title="Copy Grade A & B leads in exact 20-column Google Sheet order (excludes Grade C <60)">
+            ${getSvgIcon('copy', 'w-3.5 h-3.5')}
+            <span>Copy Grade A/B (20-Col)</span>
+          </button>
+          <button type="button" onclick="exportSheetRows('csv')" class="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer">
+            ${getSvgIcon('download', 'w-3.5 h-3.5 text-[var(--accent-cyan)]')}
+            <span>Export 20-Col CSV</span>
+          </button>
+          <a href="/outreach/prospects${keyParam}" class="text-xs font-semibold text-[var(--accent-emerald)] hover:underline inline-flex items-center gap-1 pl-1">
+            <span>Pipeline CRM</span>
+            ${getSvgIcon('arrowRight', 'w-3 h-3')}
+          </a>
+        </div>
       </div>
 
       <div id="leadsContainer" class="space-y-3">
@@ -929,15 +965,15 @@ scraperRouter.get('/dashboard', (req, res) => {
           '</div>' +
         '</div>' +
 
-        '<!-- Hard Must-Haves & Stack Row -->' +
+        '<!-- Part 1 & Reachability Chips -->' +
         '<div class="flex items-center gap-2 flex-wrap">' +
           eyeChip(mh.residentialFocus !== undefined ? mh.residentialFocus : null, 'Residential Focus') +
-          eyeChip(eye.reviewsInRange, '20-500 Reviews') +
+          eyeChip(eye.reviewsInRange, '15-500 Reviews') +
           eyeChip(mh.independentOwnership || eye.familyOwned, 'Independent Owner') +
-          eyeChip(mh.verifiablePhoneAndOwner, 'Verified Owner + Phone') +
-          eyeChip(mh.compatibleStack, stackTag || 'Compatible Stack') +
-          eyeChip(mh.verifiableIntakeFriction || eye.painConfirmed, 'Intake Friction') +
-          eyeChip(eye.activeAds, 'Active Paid Ads') +
+          eyeChip(mh.localPhoneActive, 'Local Phone') +
+          eyeChip(mh.verifiablePhoneAndOwner, 'Clean Email & Owner') +
+          eyeChip(mh.verifiableIntakeFriction || eye.painConfirmed, 'Pain / Hours Leak') +
+          eyeChip(eye.activeAds, 'Paid Ads / Pixel') +
         '</div>' +
 
         '<!-- Expandable Score Breakdown & Force Override -->' +
@@ -945,16 +981,16 @@ scraperRouter.get('/dashboard', (req, res) => {
           '<details class="flex-1">' +
             '<summary class="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none list-none">' +
               SVG.chevronDown +
-              '<span>Score Matrix (Pain 35 · Fit 25 · Ability 20 · Reach 20)</span>' +
+              '<span>Score Matrix (Fleet/Rep 25 · Pain 35 · Ads/Weather 20 · Reachability 20)</span>' +
             '</summary>' +
             '<div class="mt-3 pt-3 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">' +
-              scoreBarRow('A. Pain Signals', bd.painSignals || bd.intakeFriction, 35) +
-              scoreBarRow('B. Fit & Urgency', bd.fitAndUrgency || bd.fleetSize, 25) +
-              scoreBarRow('C. Ability to Buy', bd.abilityToBuy || bd.highTicket, 20) +
-              scoreBarRow('D. Stack & Owner', bd.easeAndReach || bd.ownerContact, 20) +
+              scoreBarRow('1. Fleet & Reputation', bd.fleetAndReputation || bd.fitAndUrgency, 25) +
+              scoreBarRow('2. Pain & After-Hours', bd.painSignals || bd.intakeFriction, 35) +
+              scoreBarRow('3. Ads & Weather', bd.paidAndSeasonal || bd.abilityToBuy, 20) +
+              scoreBarRow('4. Reachability & Shop', bd.reachability || bd.easeAndReach, 20) +
             '</div>' +
             (q.disqualifyReasons && q.disqualifyReasons.length
-              ? '<div class="mt-2.5 text-[11px] text-amber-500 font-mono">Disqualifiers: ' + esc(q.disqualifyReasons.join(' | ')) + '</div>'
+              ? '<div class="mt-2.5 text-[11px] text-amber-500 font-mono">Cutoffs/Disqualifiers: ' + esc(q.disqualifyReasons.join(' | ')) + '</div>'
               : '') +
           '</details>' +
           '<div class="shrink-0">' + forceBtn + '</div>' +
@@ -1367,6 +1403,46 @@ scraperRouter.get('/dashboard', (req, res) => {
           targetEl.innerHTML = SVG.plus + '<span>Force Add to CRM</span>';
         }
         showToast('Save Failed', err.message, 'error');
+      }
+    }
+
+    async function exportSheetRows(mode) {
+      if (!currentLeads || !currentLeads.length) {
+        showToast('No Leads Yet', 'Run a hunt or inspect URLs first.', 'error');
+        return;
+      }
+      try {
+        const res = await fetch(getAuthUrl('/scraper/export-sheet'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ leads: currentLeads }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.message || 'Export failed');
+        }
+        if (!data.count) {
+          showToast('Zero Qualified Leads', 'All scanned leads scored < 60 (Grade C auto-discarded from sheet).', 'error');
+          return;
+        }
+        if (mode === 'csv') {
+          const blob = new Blob([data.csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'suregreet_qualified_leads_20col.csv';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast('CSV Exported', data.count + ' Grade A/B leads downloaded (Grade C auto-discarded).', 'success');
+        } else {
+          await navigator.clipboard.writeText(data.tsvNoHeader || data.tsv);
+          showToast('Copied 20-Col Rows', data.count + ' Grade A/B leads copied — paste straight into Row 2 of your Master Sheet.', 'success');
+        }
+      } catch (err) {
+        showToast('Export Failed', err.message, 'error');
       }
     }
 

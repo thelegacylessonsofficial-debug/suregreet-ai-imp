@@ -1,36 +1,40 @@
 /**
- * SureGreet AI — Strict Lead Qualification Engine
+ * SureGreet AI — Strict Google Maps & Contractor Lead Qualification Engine
  *
  * Implements:
- * 1. Hard Must-Haves (Any NO -> Instant Skip, qualified: false)
- *    - US Residential Service Focus (no commercial-only / new-construction-only)
- *    - Goldilocks Fleet Size (2-15 Trucks / 20-500 Reviews proxy)
- *    - 100% Independent Ownership (single-location / single-metro private shop)
- *    - Verifiable Phone & Owner Identity (active phone + named founder/decision-maker)
- *    - Compatible Scheduling Stack (GCal, Outlook, Housecall Pro, Jobber, GHL, or ServiceTitan fallback)
- *    - Verifiable Intake Friction (closed evenings/weekends, static emergency form, or missed-call reviews)
+ * Part 1: Instant Disqualifiers (0 Points — Auto-Reject Before Scoring)
+ *    - Review Count < 15 or > 500
+ *    - Rating < 4.0 Stars
+ *    - No Phone Number or Broken/Unreachable Website
+ *    - Inactive Profile (> 6 months stale or Temporarily/Permanently Closed)
+ *    - Wrong Category (Commercial-only HVAC, Wholesale Supply, Parts Distributor, New-Construction-only)
+ *    - PE Chains, National Franchises, AI/24-7 Call Centers, or Keyword-Stuffed Lead Brokers without real street address
  *
- * 2. Automatic Disqualifiers (Hard Blocklist)
- *    - review_count > 500 (blocks BelRed, Lex, Brody Pennell, Bob's, Wind Bender & PE roll-ups)
- *    - review_count < 15 (unless fleet size explicitly verified as 2+ trucks)
- *    - PE & National Franchises (Apex Service Partners, Turnpoint, Champions Group, Blackstone, Cortec, Odyssey, Wrench Group, etc.)
- *    - Existing AI / 24/7 Live Human Call Centers (Avoca AI, Smith.ai, Ruby, Nexa, etc.)
- *    - Affiliate / Lead Broker Shells (emergency-*.com, *-pros.com, airconditioneremergency.com, city-subdomain scrapers)
- *    - Dead / Inactive Businesses (unreachable, parked, no phone, stale > 6 months)
+ * Part 2: Google Maps 100-Point Scoring Matrix
+ *    1. Fleet Size & Reputation Proxy (Max 25 pts): 20-250 revs (+15) | 251-500 (+8) | 15-19 (+5); 4.5-5.0* (+10) | 4.0-4.4* (+5)
+ *    2. Pain & After-Hours Leak Signals (Max 35 pts): Closed 5/6 PM or Sat/Sun (+15) + Static Form (+10) + Review Complaints (+10)
+ *    3. Paid Acquisition & Seasonal Urgency (Max 20 pts): Sponsored/LSA/Google or FB Pixel (+15) + Seasonal Weather Urgency (+5)
+ *    4. Reachability & Legitimacy Signals (Max 20 pts): Local Area Code Phone (+10) + Verified Shop & Fleet Photos (+5) + Clean Domain Email & Owner (+5)
  *
- * 3. 100-Point Scoring Matrix
- *    - A. Pain Signals (35 pts): Mystery Call Fail (+15), Static Form (+10), 5 PM / Weekend Close (+5), Missed-Call Review Complaints (+5)
- *    - B. Fit & Urgency (25 pts): Goldilocks Fleet + Residential (+10), Active Paid Ads/LSA (+10), Climate/Seasonal Urgency (+5)
- *    - C. Ability to Buy (20 pts): 3+ Yrs & 4.3+ Stars (+10), High-Ticket $2K-$10K+ / Financing / Plans (+10)
- *    - D. Ease of Delivery & Reachability (20 pts): Compatible Stack (+10), Direct Owner + Direct Email/Phone (+10)
- *
- * 4. Action Tiers
- *    - 80-100 -> Tier A (Contact First: call direct phone + custom Harvey PAS email)
- *    - 60-79  -> Tier B (Standard 4-step Harvey cadence with matched city/service tags)
- *    - < 60   -> Tier C (Delete immediately — never store in CRM)
+ * Part 3: Score Cutoffs (Google Sheet Routing)
+ *    - 80-100 -> Grade A (Put on Sheet -> Priority #1: Mystery Call + Cold Call + Custom Email + DM)
+ *    - 60-79  -> Grade B (Put on Sheet -> Priority #2: Automated 4-Step Email Sequence + DM)
+ *    - 0-59   -> Grade C (AUTO-DISCARD -> Never enters your Google Sheet)
  */
 
 export const DEFAULT_QUALIFY_THRESHOLD = 60;
+
+export const TOLL_FREE_AREA_CODES = new Set(['800', '888', '877', '866', '855', '844', '833']);
+
+export const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'icloud.com',
+  'me.com', 'live.com', 'msn.com', 'protonmail.com', 'proton.me', 'comcast.net',
+  'att.net', 'sbcglobal.net', 'verizon.net',
+]);
+
+export const FAKE_EMAIL_LOCALS = new Set([
+  'johndoe', 'janedoe', 'test', 'example', 'sample', 'demo', 'user', 'yourname', 'name', 'email', 'nobody', 'noone',
+]);
 
 export const GENERIC_EMAIL_LOCALS = new Set([
   'info', 'service', 'services', 'sales', 'office', 'support', 'contact', 'admin',
@@ -379,26 +383,72 @@ function extractReviewMetrics(visibleText, jsonLd = null, explicitReviews = null
 }
 
 function detectResidentialFocus(visibleText = '', lead = {}) {
-  const hay = `${visibleText || ''} ${lead.clinicName || ''} ${lead.treatment || ''}`;
-  const isCommercialOnly =
-    /\b(?:commercial\s+only|commercial\s+(?:&|and)\s+industrial(?:\s+only)?|we\s+do\s+not\s+service\s+residential|no\s+residential(?:\s+(?:calls?|service|work|jobs?))?|new\s+construction(?:\s+bids?)?\s+only|industrial\s+mechanical\s+contractor(?:\s+only)?)\b/i.test(
+  const hay = `${visibleText || ''} ${lead.clinicName || ''} ${lead.treatment || ''} ${lead.category || ''}`;
+  const isWrongCategory =
+    /\b(?:wholesale\s+supply|parts\s+distributor|supply\s+house|parts\s+wholesale|equipment\s+distributor|hvac\s+(?:supply|distributor|wholesale)|plumbing\s+(?:supply|wholesale)|electrical\s+supply|commercial\s+only|commercial\s+(?:&|and)\s+industrial(?:\s+only)?|we\s+do\s+not\s+service\s+residential|no\s+residential(?:\s+(?:calls?|service|work|jobs?))?|new\s+construction(?:\s+bids?)?\s+only|industrial\s+mechanical\s+contractor(?:\s+only)?)\b/i.test(
       hay
     ) ||
     (/\b(?:commercial\s+hvac|commercial\s+mechanical|industrial\s+refrigeration|design-build\s+mechanical)\b/i.test(hay) &&
       !/\b(?:residential|homeowner|homeowners|home\s+comfort|your\s+home|house)\b/i.test(hay));
 
-  if (isCommercialOnly) {
-    return { pass: false, detail: 'Commercial-only or new-construction focus (no homeowner repair)' };
+  if (isWrongCategory) {
+    return { pass: false, detail: 'Wrong category: Commercial-only, Wholesale Supply, Parts Distributor, or New-Construction-only' };
   }
 
   const hasResidentialSignals =
     /\b(?:residential|homeowner|homeowners|your\s+home|ac\s+repair|furnace|water\s+heater|drain|roof\s+repair|panel\s+upgrade|water\s+damage|emergency\s+(?:hvac|plumbing|heating|cooling|electrical|roofing))\b/i.test(
       hay
     );
+  const hasTradeSignal = /\b(?:hvac|heating|cooling|air\s+conditioning|plumb|roof|electric|flood|restoration)\b/i.test(hay);
   return {
-    pass: hasResidentialSignals || (lead.niche && lead.niche !== 'medspa'),
-    detail: hasResidentialSignals ? 'Verified US residential home-service contractor' : 'Residential service unconfirmed',
+    pass: hasResidentialSignals || hasTradeSignal || Boolean(lead.niche && lead.niche !== 'medspa'),
+    detail: hasResidentialSignals
+      ? 'Verified US residential home-service contractor'
+      : hasTradeSignal
+      ? 'Home-service contractor trade verified'
+      : 'Residential service unconfirmed',
   };
+}
+
+export function isTollFreePhone(phone = '') {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const ten = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+  if (ten.length !== 10) return null;
+  return TOLL_FREE_AREA_CODES.has(ten.slice(0, 3));
+}
+
+export function isKeywordStuffedLeadBroker(clinicName = '', streetAddress = '', url = '', visibleText = '') {
+  const name = String(clinicName || '').trim();
+  const hasStreet = Boolean(String(streetAddress || '').trim());
+  const stuffedRe =
+    /^(?:24\/?7\s+)?(?:emergency|same[- ]day|best|top|affordable|fast|local|reliable|24\/?7)\s+(?:ac|air\s+conditioning|hvac|heating(?:\s*(?:&|and)\s*(?:air|cooling))?|plumbing|plumber|roofing|roofer|electrical|electrician)\s+(?:repair|service|services|contractors?|company|pros)(?:\s+(?:in|near))?(?:\s+[a-z0-9'.-]+){0,4}$/i;
+  if (name && stuffedRe.test(name) && !hasStreet) {
+    return { matched: true, reason: `Keyword-stuffed broker listing without street address ("${name}")` };
+  }
+  const aff = isAffiliateShellDomain(url, visibleText);
+  if (aff.isAffiliate) return { matched: true, reason: aff.reason };
+  return { matched: false, reason: null };
+}
+
+export function scoreReviewVolume(reviewCount) {
+  if (reviewCount === null || reviewCount === undefined || !Number.isFinite(Number(reviewCount))) {
+    return { earned: 0, tier: 'Unverified' };
+  }
+  const rc = Number(reviewCount);
+  if (rc >= 20 && rc <= 250) return { earned: 15, tier: `${rc} reviews (20–250 sweet spot)` };
+  if (rc >= 251 && rc <= 500) return { earned: 8, tier: `${rc} reviews (251–500 tier)` };
+  if (rc >= 15 && rc <= 19) return { earned: 5, tier: `${rc} reviews (15–19 tier)` };
+  return { earned: 0, tier: `${rc} reviews (out of 15–500 range)` };
+}
+
+export function scoreStarRating(googleRating) {
+  if (googleRating === null || googleRating === undefined || !Number.isFinite(Number(googleRating))) {
+    return { earned: 0, tier: 'Rating N/A' };
+  }
+  const r = Number(googleRating);
+  if (r >= 4.5 && r <= 5.0) return { earned: 10, tier: `${r}* (4.5–5.0 sweet spot)` };
+  if (r >= 4.0 && r < 4.5) return { earned: 5, tier: `${r}* (4.0–4.4 tier)` };
+  return { earned: 0, tier: `${r}* (<4.0 disqualified)` };
 }
 
 function detectIntakeFriction(lead, auditData, visibleText) {
@@ -455,80 +505,79 @@ function detectHighTicket(visibleText, lead) {
 function evaluateOwnerIdentity(lead) {
   const doc = (lead.doctorName || '').trim();
   const email = (lead.email || '').trim().toLowerCase();
-  const emailLocal = email.includes('@') ? email.split('@')[0] : '';
+  const [emailLocal = '', emailDomain = ''] = email.includes('@') ? email.split('@') : ['', ''];
   const isGenericEmail = !emailLocal || GENERIC_EMAIL_LOCALS.has(emailLocal);
+  const isFreeWebmail = Boolean(emailDomain && FREE_WEBMAIL_DOMAINS.has(emailDomain));
+  const isFakeEmail = Boolean(emailLocal && FAKE_EMAIL_LOCALS.has(emailLocal));
   const isPlaceholderDoc =
     !doc ||
     doc.length < 3 ||
     /^(owner\s*\/\s*operations|operations lead|medical director|local service|team at|owner$|unknown)/i.test(doc) ||
     doc.includes('Operations Lead');
 
-  const isEmailDerivedOnly = doc.includes('(Owner Contact)');
   const hasVerifiedOwnerName = !isPlaceholderDoc;
   const hasPhone = Boolean(lead.phone);
-  const hasDirectPersonalEmail = Boolean(email) && !isGenericEmail;
+  const isTollFree = hasPhone ? isTollFreePhone(lead.phone) === true : false;
+  const hasLocalPhone = hasPhone && !isTollFree;
+  const hasCleanDomainEmail = Boolean(email) && !isFreeWebmail && !isFakeEmail && !isGenericEmail;
+  const hasCompanyDomainEmailWithOwner = Boolean(email) && !isFreeWebmail && !isFakeEmail && hasVerifiedOwnerName;
+  const cleanEmailAndOwnerEarned = hasCleanDomainEmail || hasCompanyDomainEmailWithOwner ? 5 : 0;
 
-  // Hard Must-Have #4: Active local business phone number AND a verified owner/decision-maker name
-  // (never rely solely on generic info@ / dispatcher@ without a named founder/decision-maker)
-  const passesMustHave = hasPhone && (hasVerifiedOwnerName || hasDirectPersonalEmail);
-
-  let earned = 0;
-  let detail = 'Missing verified owner/decision-maker name or direct phone';
-  if (hasVerifiedOwnerName && (hasDirectPersonalEmail || !isEmailDerivedOnly) && hasPhone) {
-    earned = 10;
-    detail = `Verified owner (${doc.replace(/\s*\([^)]+\)/g, '')}) + direct phone${hasDirectPersonalEmail ? ' & owner email' : ''}`;
-  } else if (hasDirectPersonalEmail && hasPhone) {
-    earned = 10;
-    detail = `Direct owner contact (${email}) + verified phone (${lead.phone})`;
-  } else if (hasVerifiedOwnerName && hasPhone) {
-    earned = 7;
-    detail = `Verified owner (${doc.replace(/\s*\([^)]+\)/g, '')}) + phone (${lead.phone}; generic email)`;
-  } else if (hasPhone) {
-    earned = 0;
-    detail = `Generic inbox only (${email || 'none'}) with no verified owner/decision-maker name`;
+  let detail = 'Missing clean company domain email + verified owner name';
+  if (cleanEmailAndOwnerEarned === 5) {
+    const cleanName = hasVerifiedOwnerName ? doc.replace(/\s*\([^)]+\)/g, '') : emailLocal;
+    detail = `Clean domain email (${email}) + owner (${cleanName})`;
+  } else if (isFreeWebmail || isFakeEmail) {
+    detail = `Non-business / placeholder email (${email})`;
+  } else if (email && isGenericEmail) {
+    detail = `Generic inbox (${email}) with no verified owner name`;
   }
 
   return {
-    passesMustHave,
+    passesMustHave: cleanEmailAndOwnerEarned > 0 && hasLocalPhone,
     hasVerifiedOwnerName,
-    hasDirectPersonalEmail,
+    hasCleanDomainEmail,
     isGenericEmail,
+    isFreeWebmail,
+    isFakeEmail,
     hasPhone,
-    earned,
+    hasLocalPhone,
+    isTollFree,
+    earned: cleanEmailAndOwnerEarned,
     detail,
   };
 }
 
 /**
- * Action Tier Mapping:
- *   80-100 -> Tier A (Contact First)
- *   60-79  -> Tier B (Standard Sequence)
- *   < 60   -> Tier C (Delete Immediately)
+ * Part 3 Action Tier Mapping:
+ *   80-100 -> Grade A (Put on Sheet -> Priority #1: Mystery Call + Cold Call + Custom Email + DM)
+ *   60-79  -> Grade B (Put on Sheet -> Priority #2: Automated 4-Step Email Sequence + DM)
+ *   0-59   -> Grade C (AUTO-DISCARD -> Never enters your Google Sheet)
  */
 export function getRatePointTier(score, hardPass = true) {
   if (!hardPass || score < 60) {
     return {
       grade: 'C',
-      tier: 'Tier C',
-      label: 'Tier C · Reject / Delete Immediately',
-      protocol: 'Delete immediately — do not store in CRM or email.',
+      tier: 'Grade C',
+      label: 'Grade C · Auto-Discard (0–59)',
+      protocol: 'AUTO-DISCARD → Never enters your Google Sheet.',
       color: 'rose',
     };
   }
   if (score >= 80) {
     return {
       grade: 'A',
-      tier: 'Tier A',
-      label: 'Tier A · Contact First',
-      protocol: 'Run 10s manual hook check, dial direct phone, send custom Harvey PAS email.',
+      tier: 'Grade A',
+      label: 'Grade A · Priority #1 (80–100)',
+      protocol: 'Put on Sheet → Priority #1: Mystery Call + Cold Call + Custom Email + DM.',
       color: 'emerald',
     };
   }
   return {
     grade: 'B',
-    tier: 'Tier B',
-    label: 'Tier B · Standard Sequence',
-    protocol: 'Enroll in automated 4-step Harvey cadence with matched city/service tags.',
+    tier: 'Grade B',
+    label: 'Grade B · Priority #2 (60–79)',
+    protocol: 'Put on Sheet → Priority #2: Automated 4-Step Email Sequence + DM.',
     color: 'cyan',
   };
 }
@@ -552,55 +601,46 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
   const { reviewCount, googleRating } = extractReviewMetrics(visibleText, lead.jsonLd, lead.reviewCount, lead.googleRating);
   const fleetSize = lead.fleetSize ?? extractFleetSize(visibleText);
   const yearsInBusiness = extractYearsInBusiness(visibleText, lead.yearsInBusiness);
+  const streetAddress = String(lead.streetAddress || lead.jsonLd?.streetAddress || '').trim();
 
-  // ── 1. AUTOMATIC DISQUALIFIERS (Hard Blocklist) ────────────────────────────
+  // ── PART 1: INSTANT DISQUALIFIERS (0 Points — Auto-Reject Before Scoring) ─
   const blocklistHits = [];
 
   if (reviewCount !== null && reviewCount > 500) {
-    blocklistHits.push(`review_count=${reviewCount} > 500 (enterprise / PE roll-up threshold)`);
+    blocklistHits.push(`Review count ${reviewCount} > 500 (large enterprise / call center)`);
   }
-  if (reviewCount !== null && reviewCount < 15 && !(fleetSize !== null && fleetSize >= 2 && fleetSize <= 15)) {
-    blocklistHits.push(`review_count=${reviewCount} < 15 (solo operator without verified 2+ truck fleet)`);
+  if (reviewCount !== null && reviewCount < 15) {
+    blocklistHits.push(`Review count ${reviewCount} < 15 (too small for $1,000/mo budget)`);
   }
-  if (fleetSize !== null && fleetSize > 15) {
-    blocklistHits.push(`fleet_size=${fleetSize} > 15 trucks (enterprise / PE scale)`);
-  }
-  if (fleetSize !== null && fleetSize < 2) {
-    blocklistHits.push(`fleet_size=${fleetSize} < 2 trucks (solo Chuck in a truck)`);
+  if (googleRating !== null && googleRating < 4.0) {
+    blocklistHits.push(`Rating ${googleRating}★ < 4.0★ minimum reputation threshold`);
   }
 
-  const chainCheck = isEnterpriseOrPeChain(lead.url, lead.clinicName, visibleText);
-  const isMultiLocChain = lead.multiLocation?.isMultiLocation === true || chainCheck.matched;
-  if (isMultiLocChain) {
-    blocklistHits.push(chainCheck.reason || `Multi-location / PE franchise: ${lead.multiLocation?.reason || 'blocked'}`);
-  }
-
-  const hasCompetitorAi =
-    Boolean(lead.hasCompetitorAi || auditData?.hasCompetitorAi) ||
-    COMPETITOR_AI_AND_CALLCENTER_PATTERNS.some((p) => p.test(visibleText));
-  if (hasCompetitorAi) {
-    blocklistHits.push('Existing Voice AI (e.g., Avoca AI) or 24/7 in-house call center detected');
-  }
-
-  const affiliateCheck = isAffiliateShellDomain(lead.url, visibleText);
-  if (affiliateCheck.isAffiliate) {
-    blocklistHits.push(affiliateCheck.reason);
-  }
-
-  const isDeadSite =
-    lead.dataSource === 'unreachable' ||
-    !lead.url ||
+  const isDeadOrNoContact =
     !lead.phone ||
-    Boolean(auditData?.noRecentReviews6Mo) ||
+    !lead.url ||
+    lead.dataSource === 'unreachable' ||
     /\b(?:domainmarket|this domain is for sale|account suspended|domain is parked)\b/i.test(`${lead.clinicName || ''} ${visibleText.slice(0, 600)}`);
-  if (isDeadSite) {
+  if (isDeadOrNoContact) {
     blocklistHits.push(
       !lead.phone
-        ? 'Missing active local business phone number'
-        : lead.dataSource === 'unreachable'
-        ? 'Dead / unreachable site or broken SSL'
-        : 'Parked, dead, or stale (>6 months inactive) business'
+        ? 'No phone number found'
+        : lead.dataSource === 'unreachable' || !lead.url
+        ? 'Broken or unreachable website'
+        : 'Parked or dead business site'
     );
+  }
+
+  const isClosedStatus =
+    lead.businessStatus === 'CLOSED_TEMPORARILY' ||
+    lead.businessStatus === 'CLOSED_PERMANENTLY' ||
+    lead.isClosed === true ||
+    /\b(?:temporarily\s+closed|permanently\s+closed)\b/i.test(visibleText);
+  const isStaleReviews =
+    Boolean(auditData?.noRecentReviews6Mo || lead.noRecentReviews6Mo) ||
+    (lead.lastReviewMonthsAgo !== undefined && lead.lastReviewMonthsAgo !== null && Number(lead.lastReviewMonthsAgo) > 6);
+  if (isClosedStatus || isStaleReviews) {
+    blocklistHits.push(isClosedStatus ? 'Inactive profile: marked Temporarily/Permanently Closed' : 'Inactive profile: most recent Google review > 6 months old');
   }
 
   const residential = detectResidentialFocus(visibleText, lead);
@@ -608,197 +648,268 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     blocklistHits.push(residential.detail);
   }
 
-  // ── 2. HARD MUST-HAVES (All 6 must pass) ───────────────────────────────────
+  const chainCheck = isEnterpriseOrPeChain(lead.url, lead.clinicName, visibleText);
+  const isMultiLocChain = lead.multiLocation?.isMultiLocation === true || chainCheck.matched;
+  if (isMultiLocChain) {
+    blocklistHits.push(chainCheck.reason || `PE chain / national franchise: ${lead.multiLocation?.reason || 'blocked'}`);
+  }
+
+  const hasCompetitorAi =
+    Boolean(lead.hasCompetitorAi || auditData?.hasCompetitorAi) ||
+    COMPETITOR_AI_AND_CALLCENTER_PATTERNS.some((p) => p.test(visibleText));
+  if (hasCompetitorAi) {
+    blocklistHits.push('Existing Voice AI or dedicated 24/7 call center detected');
+  }
+
+  const brokerCheck = isKeywordStuffedLeadBroker(lead.clinicName, streetAddress, lead.url, visibleText);
+  const affiliateCheck = isAffiliateShellDomain(lead.url, visibleText);
+  if (brokerCheck.matched) {
+    blocklistHits.push(brokerCheck.reason);
+  } else if (affiliateCheck.isAffiliate) {
+    blocklistHits.push(affiliateCheck.reason);
+  }
+
   const isFamilyOwned =
     !isMultiLocChain &&
     (lead.multiLocation?.isFamilyOwned || /family[- ]owned|family[- ]operated|locally owned|since 19\d\d/i.test(visibleText));
 
-  const fleetInRange =
-    (fleetSize !== null ? fleetSize >= 2 && fleetSize <= 15 : true) &&
-    (reviewCount !== null
-      ? reviewCount <= 500 && (reviewCount >= 20 || (reviewCount >= 15 && fleetSize !== null && fleetSize >= 2))
-      : true);
-
   const owner = evaluateOwnerIdentity(lead);
   const stack = detectSchedulingStack(visibleText, { stackText: lead.stackText, detectedStack: lead.schedulingStack }, lead);
   const pain = detectIntakeFriction(lead, auditData, visibleText);
+  const climate = getCityClimateProfile(lead.city);
+
+  const fleetInRange =
+    (reviewCount === null || (reviewCount >= 15 && reviewCount <= 500)) &&
+    (fleetSize === null || (fleetSize >= 2 && fleetSize <= 15));
+
+  const parsedMin = minScore !== undefined && minScore !== null && minScore !== '' ? Number(minScore) : DEFAULT_QUALIFY_THRESHOLD;
+  const threshold = Number.isFinite(parsedMin) ? Math.min(Math.max(parsedMin, 0), 100) : DEFAULT_QUALIFY_THRESHOLD;
+
+  const hasTeamOrFleetPhotoSignals =
+    Boolean(lead.hasFleetPhotos || auditData?.hasFleetPhotos) ||
+    Boolean(streetAddress && /truck|van|fleet|our\s+team|meet\s+the\s+team|uniform/i.test(visibleText));
 
   const mustHaves = {
+    reviewCountValid: {
+      label: '15–500 Reviews',
+      pass: reviewCount === null ? true : reviewCount >= 15 && reviewCount <= 500,
+      detail: reviewCount !== null ? `${reviewCount} reviews` : 'Reviews unpublished',
+    },
+    ratingValid: {
+      label: '4.0+ Star Rating',
+      pass: googleRating === null ? true : googleRating >= 4.0,
+      detail: googleRating !== null ? `${googleRating}★` : 'Rating N/A',
+    },
     residentialFocus: {
       label: 'US Residential Focus',
       pass: residential.pass,
       detail: residential.detail,
     },
-    goldilocksFleet: {
-      label: '2–15 Trucks / 20–500 Reviews',
-      pass: fleetInRange,
-      detail:
-        fleetSize !== null
-          ? `${fleetSize} trucks${reviewCount !== null ? ` (${reviewCount} reviews)` : ''}`
-          : reviewCount !== null
-          ? `${reviewCount} reviews`
-          : 'Single-metro family shop (20–500 proxy unconfirmed)',
-    },
     independentOwnership: {
-      label: '100% Independent Owner',
-      pass: !isMultiLocChain && !affiliateCheck.isAffiliate,
-      detail: isMultiLocChain ? 'Failed — PE / Multi-location chain' : isFamilyOwned ? 'Family-owned single-metro shop' : 'Independent local shop',
+      label: 'Independent Owner (No PE/Broker)',
+      pass: !isMultiLocChain && !brokerCheck.matched && !affiliateCheck.isAffiliate,
+      detail: isMultiLocChain ? 'Failed — PE / Franchise' : brokerCheck.matched ? brokerCheck.reason : 'Independent local contractor',
     },
-    verifiablePhoneAndOwner: {
-      label: 'Verified Phone & Owner Name',
-      pass: owner.passesMustHave,
-      detail: owner.detail,
-    },
-    compatibleStack: {
-      label: 'Compatible Calendar / FSM',
-      pass: stack.compatible,
-      detail: stack.detail,
+    localPhoneActive: {
+      label: 'Active Local Phone & Website',
+      pass: !isDeadOrNoContact && owner.hasLocalPhone,
+      detail: !lead.phone ? 'Missing phone' : owner.isTollFree ? 'Toll-free line (800/888/877)' : `Local line (${lead.phone})`,
     },
     verifiableIntakeFriction: {
-      label: 'Intake Friction Confirmed',
+      label: 'Pain / After-Hours Leak',
       pass: pain.hasFriction,
       detail: pain.hasFriction ? pain.signals[0] : 'No closed-hours, form-leak, or callback complaint confirmed',
     },
+    // Preserve UI aliases cleanly
+    goldilocksFleet: {
+      label: '2–15 Trucks / 20–250 Sweet Spot',
+      pass: fleetInRange,
+      detail: reviewCount !== null ? `${reviewCount} reviews` : fleetSize ? `${fleetSize} trucks` : 'Unpublished',
+    },
+    verifiablePhoneAndOwner: {
+      label: 'Clean Email & Owner',
+      pass: owner.earned === 5,
+      detail: owner.detail,
+    },
+    compatibleStack: {
+      label: 'Compatible Stack',
+      pass: stack.compatible,
+      detail: stack.detail,
+    },
   };
 
-  // Backwards-compatible eyeTest summary for Lead Hunter UI cards
+  const hasAnyAds = Boolean(
+    lead.isSponsored ||
+      lead.adSignals?.isSponsored ||
+      lead.adSignals?.lsaVerified ||
+      lead.adSignals?.confirmedGoogleAds ||
+      lead.adSignals?.googleAds ||
+      lead.adSignals?.metaPixel ||
+      lead.adSignals?.gtmOrGtag ||
+      lead.adSignals?.tikTokPixel ||
+      lead.adSignals?.hasPaidAds
+  );
+
   const eyeTest = {
     reviewsInRange:
       reviewCount !== null
         ? {
-            pass: reviewCount >= 20 && reviewCount <= 500,
+            pass: reviewCount >= 15 && reviewCount <= 500,
             value: reviewCount,
             label:
-              reviewCount >= 20 && reviewCount <= 500
-                ? `${reviewCount} reviews (20–500 sweet spot)`
-                : reviewCount < 20
-                ? `${reviewCount} reviews (<20 solo risk)`
-                : `${reviewCount} reviews (>500 enterprise/PE blocked)`,
+              reviewCount >= 20 && reviewCount <= 250
+                ? `${reviewCount} reviews (+15 sweet spot)`
+                : reviewCount >= 15 && reviewCount <= 500
+                ? `${reviewCount} reviews (in 15–500 range)`
+                : `${reviewCount} reviews (auto-disqualified)`,
           }
         : { pass: null, value: null, label: 'Reviews unpublished on site' },
     familyOwned: mustHaves.independentOwnership,
     painConfirmed: mustHaves.verifiableIntakeFriction,
     activeAds: {
-      pass: Boolean(
-        lead.adSignals?.lsaVerified ||
-          lead.adSignals?.confirmedGoogleAds ||
-          lead.adSignals?.googleAds ||
-          lead.adSignals?.gtmOrGtag ||
-          lead.adSignals?.metaPixel ||
-          lead.adSignals?.hasPaidAds
-      ),
-      label: lead.adSignals?.lsaVerified
-        ? 'Google Screened / LSA active'
-        : lead.adSignals?.confirmedGoogleAds ||
-          lead.adSignals?.googleAds ||
-          lead.adSignals?.gtmOrGtag ||
-          lead.adSignals?.metaPixel ||
-          lead.adSignals?.hasPaidAds
-        ? 'Active Paid Ads / Tracking'
+      pass: hasAnyAds,
+      label: lead.isSponsored || lead.adSignals?.lsaVerified
+        ? 'Sponsored / LSA Active (+15)'
+        : hasAnyAds
+        ? 'Google / FB Pixel Active (+15)'
         : 'No paid acquisition tags detected',
     },
   };
 
-  // ── 3. 100-POINT SCORING MATRIX ────────────────────────────────────────────
+  // Part 1 Instant Reject -> Strictly 0 Points before scoring
+  if (blocklistHits.length > 0) {
+    const zeroBreakdown = {
+      fleetAndReputation: { label: '1. Fleet & Reputation', max: 25, earned: 0, pass: false, subScores: { reviewVolume: 0, starRating: 0 }, detail: 'Auto-rejected in Part 1 (0 pts)' },
+      painSignals: { label: '2. Pain & After-Hours', max: 35, earned: 0, pass: false, subScores: { closedHours: 0, staticForm: 0, reviewComplaints: 0, mysteryCall: 0 }, detail: 'Auto-rejected in Part 1 (0 pts)' },
+      paidAndSeasonal: { label: '3. Ads & Weather', max: 20, earned: 0, pass: false, subScores: { adSpend: 0, seasonalUrgency: 0 }, detail: 'Auto-rejected in Part 1 (0 pts)' },
+      reachability: { label: '4. Reachability & Shop', max: 20, earned: 0, pass: false, subScores: { localAreaCode: 0, verifiedShopPhotos: 0, cleanEmailOwner: 0 }, detail: 'Auto-rejected in Part 1 (0 pts)' },
+      fitAndUrgency: { label: '1. Fleet & Reputation', max: 25, earned: 0, pass: false, detail: 'Part 1 auto-discard' },
+      abilityToBuy: { label: '3. Ads & Weather', max: 20, earned: 0, pass: false, detail: 'Part 1 auto-discard' },
+      easeAndReach: { label: '4. Reachability & Shop', max: 20, earned: 0, pass: false, detail: 'Part 1 auto-discard' },
+      intakeFriction: { label: '2. Pain & After-Hours', max: 35, earned: 0, pass: false, detail: 'Part 1 auto-discard' },
+      fleetSize: { label: 'Reviews / Fleet', max: 15, earned: 0, pass: false, detected: fleetSize, detail: 'Part 1 auto-discard' },
+      ownership: { label: 'Independent Owner', max: 20, earned: 0, pass: false, detail: blocklistHits[0] },
+      adSpend: { label: 'Ads / Pixel', max: 15, earned: 0, pass: false, hasLSA: false, hasGoogleAds: false, detail: 'Part 1 auto-discard' },
+      highTicket: { label: 'Star Rating', max: 10, earned: 0, pass: false, detail: 'Part 1 auto-discard' },
+      ownerContact: { label: 'Email & Owner', max: 5, earned: 0, pass: false, detail: 'Part 1 auto-discard' },
+    };
+
+    const tier = getRatePointTier(0, false);
+    return {
+      score: 0,
+      maxScore: 100,
+      ratePoints: '0/100',
+      threshold,
+      qualified: false,
+      hardPass: false,
+      instantDisqualified: true,
+      grade: tier.grade,
+      tier: tier.tier,
+      tierLabel: tier.label,
+      actionProtocol: tier.protocol,
+      tierColor: tier.color,
+      isChain: isMultiLocChain,
+      isFamilyOwned,
+      isAffiliate: affiliateCheck.isAffiliate || brokerCheck.matched,
+      hasCompetitorAi,
+      climate,
+      schedulingStack: stack,
+      yearsInBusiness,
+      reviewCount,
+      googleRating,
+      fleetSize,
+      streetAddress: streetAddress || null,
+      mustHaves,
+      blocklistHits,
+      breakdown: zeroBreakdown,
+      eyeTest,
+      eyePassCount: Object.values(mustHaves).filter((x) => x.pass).length,
+      eyeKnownCount: Object.keys(mustHaves).length,
+      disqualifyReasons: blocklistHits,
+      qualifiedAt: null,
+    };
+  }
+
+  // ── PART 2: GOOGLE MAPS 100-POINT SCORING MATRIX ─────────────────────────
   const breakdown = {};
 
-  // A. Pain Signals (35 pts max)
-  const painMystery = pain.failedMysteryCall ? 15 : 0;
+  // 1. Fleet Size & Reputation Proxy (Max 25 Points)
+  const revScore = scoreReviewVolume(reviewCount);
+  const starScore = scoreStarRating(googleRating);
+  const repEarned = Math.min(25, revScore.earned + starScore.earned);
+  breakdown.fleetAndReputation = {
+    label: '1. Fleet & Reputation',
+    max: 25,
+    earned: repEarned,
+    pass: repEarned >= 15,
+    subScores: { reviewVolume: revScore.earned, starRating: starScore.earned },
+    detail: `${revScore.tier} | ${starScore.tier}`,
+  };
+
+  // 2. Pain & After-Hours Leak Signals (Max 35 Points)
+  const painHours = pain.closesAt5OrWeekends ? 15 : 0;
   const painForm = pain.hasStaticForm ? 10 : 0;
-  const painHours = pain.closesAt5OrWeekends ? 5 : 0;
-  const painReviews = pain.hasReviewComplaints ? 5 : 0;
-  const painEarned = Math.min(35, painMystery + painForm + painHours + painReviews);
+  const painReviews = pain.hasReviewComplaints ? 10 : 0;
+  const painMystery = pain.failedMysteryCall ? 15 : 0;
+  const painEarned = Math.min(35, painHours + painForm + painReviews + painMystery);
   breakdown.painSignals = {
-    label: 'A. Pain Signals',
+    label: '2. Pain & After-Hours',
     max: 35,
     earned: painEarned,
     pass: painEarned >= 10,
-    subScores: { mysteryCall: painMystery, staticForm: painForm, closedHours: painHours, reviewComplaints: painReviews },
-    detail: pain.signals.join(' | ') || 'No clear call-leak pain detected',
+    subScores: { closedHours: painHours, staticForm: painForm, reviewComplaints: painReviews, mysteryCall: painMystery },
+    detail: pain.signals.join(' | ') || 'No clear after-hours or form leak detected',
   };
 
-  // B. Fit & Urgency (25 pts max)
-  const fitFleet = fleetInRange && residential.pass ? 10 : 0;
-  const lsa = lead.adSignals?.lsaVerified === true;
-  const gAds = lead.adSignals?.confirmedGoogleAds === true || (lead.adSignals?.googleAds === true && lead.adSignals?.gtmOrGtag !== true);
-  const gtmOrMeta =
-    lead.adSignals?.gtmOrGtag === true ||
-    lead.adSignals?.metaPixel === true ||
-    lead.adSignals?.tikTokPixel === true ||
-    lead.adSignals?.hasPaidAds === true;
-  const fitAds = lsa || gAds ? 10 : gtmOrMeta ? 7 : 0;
-  const climate = getCityClimateProfile(lead.city);
-  const fitUrgency = climate.activeUrgency ? 5 : 2;
-  const fitEarned = Math.min(25, fitFleet + fitAds + fitUrgency);
-  breakdown.fitAndUrgency = {
-    label: 'B. Fit & Urgency',
-    max: 25,
-    earned: fitEarned,
-    pass: fitEarned >= 15,
-    subScores: { goldilocksFleet: fitFleet, paidAds: fitAds, seasonalClimate: fitUrgency },
-    detail: `${mustHaves.goldilocksFleet.detail} | ${eyeTest.activeAds.label} | ${climate.label}`,
-  };
-
-  // C. Ability to Buy (20 pts max)
-  const ratingOk = googleRating === null ? (reviewCount !== null && reviewCount >= 20) : googleRating >= 4.3;
-  const yearsOk = yearsInBusiness === null ? (reviewCount !== null && reviewCount >= 35) : yearsInBusiness >= 3;
-  const abilityTrack =
-    ratingOk && yearsOk
-      ? 10
-      : yearsInBusiness !== null && yearsInBusiness >= 5 && googleRating === null
-      ? 8
-      : ratingOk || yearsOk
-      ? 6
-      : 0;
-  const isHighTicket = detectHighTicket(visibleText, lead);
-  const abilityTicket = isHighTicket ? 10 : 0;
-  const abilityEarned = Math.min(20, abilityTrack + abilityTicket);
-  breakdown.abilityToBuy = {
-    label: 'C. Ability to Buy',
+  // 3. Paid Acquisition & Seasonal Urgency (Max 20 Points)
+  const adsPts = hasAnyAds ? 15 : 0;
+  const weatherPts = climate.activeUrgency ? 5 : 0;
+  const paidWeatherEarned = Math.min(20, adsPts + weatherPts);
+  breakdown.paidAndSeasonal = {
+    label: '3. Ads & Weather',
     max: 20,
-    earned: abilityEarned,
-    pass: abilityEarned >= 10,
-    subScores: { trackRecord: abilityTrack, highTicket: abilityTicket },
-    detail: `${yearsInBusiness ? `${yearsInBusiness}+ yrs` : 'Years N/A'}, ${googleRating ? `${googleRating}*` : 'Rating N/A'} | ${isHighTicket ? 'High-ticket replacements/financing' : 'No high-ticket replacements seen'}`,
+    earned: paidWeatherEarned,
+    pass: adsPts > 0,
+    subScores: { adSpend: adsPts, seasonalUrgency: weatherPts },
+    detail: `${eyeTest.activeAds.label} | ${climate.label} (+${weatherPts})`,
   };
 
-  // D. Ease of Delivery & Reachability (20 pts max)
-  const easeStack = stack.earned;
-  const easeOwner = owner.earned;
-  const easeEarned = Math.min(20, easeStack + easeOwner);
-  breakdown.easeAndReach = {
-    label: 'D. Stack & Owner',
+  // 4. Reachability & Legitimacy Signals (Max 20 Points)
+  const phonePts = owner.hasLocalPhone ? 10 : 0;
+  const shopPhotosPts = streetAddress && hasTeamOrFleetPhotoSignals ? 5 : 0;
+  const emailOwnerPts = owner.earned;
+  const reachEarned = Math.min(20, phonePts + shopPhotosPts + emailOwnerPts);
+  breakdown.reachability = {
+    label: '4. Reachability & Shop',
     max: 20,
-    earned: easeEarned,
-    pass: owner.passesMustHave && stack.compatible,
-    subScores: { schedulingStack: easeStack, ownerContact: easeOwner },
-    detail: `${stack.stackName} | ${owner.detail}`,
+    earned: reachEarned,
+    pass: phonePts === 10 && reachEarned >= 10,
+    subScores: { localAreaCode: phonePts, verifiedShopPhotos: shopPhotosPts, cleanEmailOwner: emailOwnerPts },
+    detail: `${owner.hasLocalPhone ? 'Local area code (+10)' : 'Toll-free line (0)'} | ${shopPhotosPts ? 'Verified address & truck/team photos (+5)' : streetAddress ? 'Street address without team/truck photos' : 'No street address'} | ${owner.detail}`,
   };
 
-  // Legacy category aliases kept intact for backward UI / analytics compatibility
-  breakdown.intakeFriction = { label: 'Pain Signals', max: 35, earned: painEarned, pass: painEarned >= 10, detail: breakdown.painSignals.detail };
-  breakdown.fleetSize = { label: 'Goldilocks Fleet', max: 10, earned: fitFleet, pass: fitFleet === 10, detected: fleetSize, detail: mustHaves.goldilocksFleet.detail };
-  breakdown.ownership = { label: 'Independent Owner', max: 20, earned: mustHaves.independentOwnership.pass ? 20 : 0, pass: mustHaves.independentOwnership.pass, detail: mustHaves.independentOwnership.detail };
-  breakdown.adSpend = { label: 'Paid Acquisition', max: 10, earned: fitAds, pass: fitAds > 0, hasLSA: lsa, hasGoogleAds: gAds || gtmOrMeta, detail: eyeTest.activeAds.label };
-  breakdown.highTicket = { label: 'High Ticket ($2K–$10K+)', max: 10, earned: abilityTicket, pass: isHighTicket, detail: isHighTicket ? 'Replacements / financing / plans' : 'None detected' };
-  breakdown.ownerContact = { label: 'Owner Identity', max: 10, earned: easeOwner, pass: owner.passesMustHave, detail: owner.detail };
+  // Legacy aliases preserved cleanly so existing UI views remain compatible
+  breakdown.fitAndUrgency = breakdown.fleetAndReputation;
+  breakdown.abilityToBuy = breakdown.paidAndSeasonal;
+  breakdown.easeAndReach = breakdown.reachability;
+  breakdown.intakeFriction = { label: '2. Pain & After-Hours', max: 35, earned: painEarned, pass: painEarned >= 10, detail: breakdown.painSignals.detail };
+  breakdown.fleetSize = { label: 'Review Volume', max: 15, earned: revScore.earned, pass: revScore.earned >= 8, detected: fleetSize, detail: revScore.tier };
+  breakdown.ownership = { label: 'Independent Owner', max: 20, earned: 20, pass: true, detail: mustHaves.independentOwnership.detail };
+  breakdown.adSpend = { label: 'Paid Ads / Pixel', max: 15, earned: adsPts, pass: adsPts > 0, hasLSA: Boolean(lead.adSignals?.lsaVerified), hasGoogleAds: hasAnyAds, detail: eyeTest.activeAds.label };
+  breakdown.highTicket = { label: 'Google Rating', max: 10, earned: starScore.earned, pass: starScore.earned >= 5, detail: starScore.tier };
+  breakdown.ownerContact = { label: 'Clean Email & Owner', max: 5, earned: emailOwnerPts, pass: emailOwnerPts === 5, detail: owner.detail };
 
-  const totalScore = painEarned + fitEarned + abilityEarned + easeEarned;
-  const parsedMin = minScore !== undefined && minScore !== null && minScore !== '' ? Number(minScore) : DEFAULT_QUALIFY_THRESHOLD;
-  const threshold = Number.isFinite(parsedMin) ? Math.min(Math.max(parsedMin, 0), 100) : DEFAULT_QUALIFY_THRESHOLD;
+  const totalScore = Math.min(100, repEarned + painEarned + paidWeatherEarned + reachEarned);
 
-  const failedMustHaves = Object.values(mustHaves)
-    .filter((m) => !m.pass)
-    .map((m) => `${m.label}: ${m.detail}`);
-
-  const allDisqualifiers = [...new Set([...blocklistHits, ...failedMustHaves])];
+  // ── PART 3: SCORE CUTOFFS (80-100 Grade A, 60-79 Grade B, 0-59 Grade C) ─
+  const allDisqualifiers = [];
   if (totalScore < threshold) {
-    allDisqualifiers.push(`Score ${totalScore}/100 below ${threshold}-pt CRM threshold`);
+    allDisqualifiers.push(`Score ${totalScore}/100 below ${threshold}-pt cutoff (Grade C — Auto-Discard)`);
   }
 
-  const hardPass = blocklistHits.length === 0 && failedMustHaves.length === 0;
+  const hardPass = blocklistHits.length === 0;
   const qualified = hardPass && totalScore >= threshold;
-  const tier = getRatePointTier(totalScore, hardPass && totalScore >= threshold);
+  const tier = getRatePointTier(totalScore, qualified);
 
   return {
     score: totalScore,
@@ -807,6 +918,7 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     threshold,
     qualified,
     hardPass,
+    instantDisqualified: false,
     grade: tier.grade,
     tier: tier.tier,
     tierLabel: tier.label,
@@ -814,7 +926,7 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     tierColor: tier.color,
     isChain: isMultiLocChain,
     isFamilyOwned,
-    isAffiliate: affiliateCheck.isAffiliate,
+    isAffiliate: affiliateCheck.isAffiliate || brokerCheck.matched,
     hasCompetitorAi,
     climate,
     schedulingStack: stack,
@@ -822,6 +934,11 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     reviewCount,
     googleRating,
     fleetSize,
+    streetAddress: streetAddress || null,
+    isTollFreePhone: owner.isTollFree,
+    hasLocalPhone: owner.hasLocalPhone,
+    hasVerifiedShopPhotos: shopPhotosPts > 0,
+    hasCleanEmailAndOwner: emailOwnerPts > 0,
     mustHaves,
     blocklistHits,
     breakdown,

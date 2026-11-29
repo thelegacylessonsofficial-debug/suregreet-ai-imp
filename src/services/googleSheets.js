@@ -166,6 +166,100 @@ export function formatProspectsTsv(prospects = []) {
   return [header, ...rows].join('\n');
 }
 
+export const SHEET_20_HEADERS = [
+  'Business Name',
+  'Website',
+  'Company Size',
+  'Industry/Niche',
+  'Phone',
+  'Additional Phones',
+  'City',
+  'State',
+  'Country',
+  'First Name',
+  'Last Name',
+  'Title',
+  'Email',
+  'Additional Emails',
+  "Decision Maker's Linkedin",
+  "Decision Maker's IG/Facebook Profile",
+  'Facebook Page',
+  'IG Page URL',
+  'Running Ads?',
+  'Pixel?',
+];
+
+export function mapLeadTo20ColRow(lead = {}) {
+  const q = lead.qualification || {};
+  const rawCity = String(lead.city || '').trim();
+  const cityParts = rawCity.split(',').map((s) => s.trim()).filter(Boolean);
+  const city = cityParts[0] || '';
+  const state = lead.state || cityParts[1] || '';
+  const country = lead.country || (state ? 'US' : '');
+
+  const rawOwner = String(lead.ownerName || lead.doctorName || '').replace(/\s*\([^)]+\)\s*/g, '').trim();
+  const isPlaceholder = !rawOwner || /owner\s*\/\s*operations|operations lead|team at/i.test(rawOwner);
+  const nameTokens = isPlaceholder ? [] : rawOwner.split(/\s+/);
+  const firstName = lead.firstName || nameTokens[0] || '';
+  const lastName = lead.lastName || nameTokens.slice(1).join(' ') || '';
+  const title = lead.ownerTitle || (firstName ? 'Owner' : '');
+
+  const fleetNum = q.fleetSize ?? lead.fleetSize;
+  const revNum = q.reviewCount ?? lead.reviewCount;
+  const companySize = lead.companySize || (fleetNum ? `${fleetNum} Trucks` : revNum ? `2-15 Trucks (${revNum} rev)` : '');
+
+  const phones = Array.isArray(lead.allPhones) ? lead.allPhones.filter((p) => p && p !== lead.phone) : [];
+  const emails = Array.isArray(lead.allEmails) ? lead.allEmails.filter((e) => e && e !== lead.email) : [];
+  const ads = lead.adSignals || {};
+  const hasAds = Boolean(lead.isSponsored || ads.isSponsored || ads.lsaVerified || ads.confirmedGoogleAds || ads.googleAds);
+  const hasPixel = Boolean(ads.metaPixel || ads.gtmOrGtag || ads.tikTokPixel || ads.confirmedGoogleAds || ads.hasPaidAds);
+  const social = lead.socialSignals || {};
+
+  return [
+    lead.clinicName || lead.businessName || '',
+    lead.url || lead.website_url || '',
+    companySize,
+    lead.niche ? String(lead.niche).toUpperCase() : 'HVAC',
+    lead.phone || '',
+    phones.join(', '),
+    city,
+    state,
+    country,
+    firstName,
+    lastName,
+    title,
+    lead.email || '',
+    emails.join(', '),
+    lead.linkedinUrl || social.linkedinUrl || '',
+    lead.ownerSocialUrl || '',
+    lead.fbUrl || social.fbUrl || '',
+    lead.igUrl || social.igUrl || '',
+    hasAds ? 'Yes' : 'No',
+    hasPixel ? 'Yes' : 'No',
+  ];
+}
+
+export function formatLeads20ColTsv(leads = [], { includeHeader = true } = {}) {
+  const qualified = (Array.isArray(leads) ? leads : []).filter((l) => {
+    const q = l?.qualification;
+    return q ? Boolean(q.qualified && Number(q.score) >= 60) : Number(l?.qual_score || 0) >= 60;
+  });
+  const cleanCell = (v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+  const lines = qualified.map((l) => mapLeadTo20ColRow(l).map(cleanCell).join('\t'));
+  return includeHeader ? [SHEET_20_HEADERS.join('\t'), ...lines].join('\n') : lines.join('\n');
+}
+
+export function formatLeads20ColCsv(leads = []) {
+  const qualified = (Array.isArray(leads) ? leads : []).filter((l) => {
+    const q = l?.qualification;
+    return q ? Boolean(q.qualified && Number(q.score) >= 60) : Number(l?.qual_score || 0) >= 60;
+  });
+  const escCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const header = SHEET_20_HEADERS.map(escCsv).join(',');
+  const rows = qualified.map((l) => mapLeadTo20ColRow(l).map(escCsv).join(','));
+  return [header, ...rows].join('\n');
+}
+
 /**
  * Format prospects as CSV for direct download
  */
