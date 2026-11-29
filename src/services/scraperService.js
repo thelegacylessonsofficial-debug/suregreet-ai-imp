@@ -70,7 +70,11 @@ const JUNK_EMAIL_DOMAINS = [
   'gstatic.com',
   'godaddy.com',
   'secureserver.net',
+  'dream-theme.com',
+  'impallari@gmail.com',
 ];
+
+const NON_TRADE_SOCIAL_HOSTS_OR_HANDLES = /(?:wix\.com|company\/wix-com|facebook\.com\/wix\/?$|instagram\.com\/wix\/?$|squarespace|godaddy|webflow|elementor|shopify|wordpress)/i;
 
 // National PE mega-chains & franchises filtered by the Ownership Gate (shared with qualifierService)
 const PE_CHAIN_PATTERNS = HARD_BLOCKED_CHAIN_PATTERNS;
@@ -234,7 +238,7 @@ function sanitizeEmail(email) {
   if (/^[1-4]x\./i.test(domain) || /^\d+x\d+$/i.test(local)) return null;
   const tld = domain.split('.').pop() || '';
   if (!/^[a-z]{2,12}$/.test(tld)) return null;
-  if (JUNK_EMAIL_DOMAINS.some((d) => domain.includes(d))) return null;
+  if (JUNK_EMAIL_DOMAINS.some((d) => clean === d || domain.includes(d))) return null;
   return clean;
 }
 
@@ -346,7 +350,7 @@ function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null) 
     const stopWords = /^(of|the|our|and|company|business|service|services|team|board|group|management|homes|homeowners|rapid|family|operated|operators|operator|owned|owner|founder|today|since|local|customers|clients|warranty|repair|hvac|heating|cooling|air|plumbing|roofing|electric|electrical|mechanical|veteran|staff|technicians|precision|quality|comfort|premier|elite|north|south|east|west|central|manual|guide|day|club|program|financing|special|offer|discount|plan|agreement|care|satisfaction|policy|portal|login|page|reviews|testimonials|estimate|estimates|quote|quotes|dispatch|emergency|system|systems|division|department|office|center|biden|trump)$/i;
     const patterns = [
       /\b(?:Owner|President|Founder|CEO|Founded\s+by|Owned\s+(?:and\s+operated\s+)?by|Operated\s+by|Started\s+by)\s*(?:[:\-–,]|\bis\b)\s*([A-Z][a-z]{2,14}\s+[A-Z][a-z]{2,14})\b/g,
-      /\b([A-Z][a-z]{2,14}\s+[A-Z][a-z]{2,14})\s*,\s*(?:Owner|Founder|President|Co-Founder|Master\s+(?:Plumber|Electrician|Technician))\b/g,
+      /\b([A-Z][a-z]{2,14}\s+[A-Z][a-z]{2,14})\s*,\s*(?:the\s+)?(?:Owner|Founder|President|Co-Founder|CEO|Master\s+(?:Plumber|Electrician|Technician))\b/gi,
     ];
     for (const reg of patterns) {
       let m;
@@ -361,7 +365,8 @@ function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null) 
 
   if (primaryEmail) {
     const local = primaryEmail.split('@')[0].toLowerCase().replace(/[^a-z]/g, '');
-    if (local.length >= 3 && local.length <= 16 && !GENERIC_EMAIL_LOCALS.has(local)) {
+    const isTradeOrBrandLocal = /(?:hvac|heat|cool|air|plumb|roof|electr|clean|service|tech|repair|duct|mechanical|company|team|admin|hello|owner)/i.test(local);
+    if (local.length >= 3 && local.length <= 14 && !GENERIC_EMAIL_LOCALS.has(local) && !isTradeOrBrandLocal) {
       if (visibleText) {
         const prefix = local.slice(0, Math.min(local.length, 6));
         const nameMatch = visibleText.match(new RegExp(`\\b(${prefix}[a-z]{0,10})\\s+([A-Z][a-z]{2,15})\\b`, 'i'));
@@ -370,7 +375,6 @@ function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null) 
           return `${fn} ${nameMatch[2]} (Owner)`;
         }
       }
-      return `${local[0].toUpperCase() + local.slice(1)} (Owner Contact)`;
     }
   }
   return null;
@@ -478,13 +482,13 @@ function parseDomSnapshot(html, activeUrl) {
     if (!hasGmb && /(maps\.google\.com|google\.com\/maps|goo\.gl\/maps|g\.page\/|search\.google\.com\/local)/i.test(href)) {
       hasGmb = true;
       gmbUrl = href;
-    } else if (!hasInstagram && /instagram\.com\/[a-zA-Z0-9._-]+/i.test(href) && !/instagram\.com\/(p\/|explore|share)/i.test(href)) {
+    } else if (!hasInstagram && /instagram\.com\/[a-zA-Z0-9._-]+/i.test(href) && !/instagram\.com\/(p\/|explore|share)/i.test(href) && !NON_TRADE_SOCIAL_HOSTS_OR_HANDLES.test(href)) {
       hasInstagram = true;
       igUrl = href;
-    } else if (!hasFacebook && /facebook\.com\/[a-zA-Z0-9._-]+/i.test(href) && !/(sharer|tr\?|facebook\.com\/share)/i.test(href)) {
+    } else if (!hasFacebook && /facebook\.com\/[a-zA-Z0-9._-]+/i.test(href) && !/(sharer|tr\?|facebook\.com\/share)/i.test(href) && !NON_TRADE_SOCIAL_HOSTS_OR_HANDLES.test(href)) {
       hasFacebook = true;
       fbUrl = href;
-    } else if (!hasLinkedin && /linkedin\.com\/(?:in|company)\/[a-zA-Z0-9._-]+/i.test(href)) {
+    } else if (!hasLinkedin && /linkedin\.com\/(?:in|company)\/[a-zA-Z0-9._-]+/i.test(href) && !NON_TRADE_SOCIAL_HOSTS_OR_HANDLES.test(href)) {
       hasLinkedin = true;
       linkedinUrl = href;
     }

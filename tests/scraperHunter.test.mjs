@@ -340,3 +340,92 @@ test('buildHuntJobState disables Telegram notifications on scrape even if caller
   assert.equal(job.minScore, 0);
   assert.equal(job.status, 'running');
 });
+
+test('real-world Google Maps & Harvey edge cases: parked domain-for-sale, non-trade agency site, light commercial phrasing, PE email, and GMB hours', () => {
+  // 1. Parked broker domain with footer "Domain for Sale" & "match you with local service providers"
+  const parked = qualifyLead({
+    url: 'https://www.colesonheatingandair.com',
+    clinicName: 'Coleson Heating and Air',
+    phone: '(317) 975-0809',
+    reviewCount: 77,
+    googleRating: 4.9,
+    niche: 'hvac',
+    visibleText: `${'HVAC service content '.repeat(45)} to match you with local service providers. Domain for Sale: This domain is actively listed for sale. CALL NOW (877) 659-0184`,
+  });
+  assert.equal(parked.score, 0);
+  assert.equal(parked.instantDisqualified, true);
+
+  // 2. Off-topic marketing agency linked from a contractor GMB profile
+  const offTopic = qualifyLead({
+    url: 'https://digitalwebpromo.com',
+    clinicName: 'Bedell plumbing | Heating & Cooling Services',
+    phone: '(317) 891-2700',
+    reviewCount: 303,
+    googleRating: 4.7,
+    niche: 'hvac',
+    visibleText:
+      'digitalwebpromo Digital Marketing Strategy Ecommerce SEO Ecommerce PPC Shopify SEO Pay per click Marketing Strategy Content Marketing Social Media Advertising Web Design Services Studio Team Portfolio Contact Us Today.',
+  });
+  assert.equal(offTopic.score, 0);
+  assert.equal(offTopic.instantDisqualified, true);
+
+  // 3. Residential HVAC shop saying "Residential & light commercial only" must NOT be false-rejected
+  const dutch = qualifyLead(
+    {
+      url: 'https://www.dutchheatingandcooling.com',
+      clinicName: 'Dutch Heating and Cooling',
+      phone: '(317) 399-7839',
+      email: 'dutchheatingandcooling@gmail.com',
+      city: 'Noblesville, IN',
+      streetAddress: '215 S 10th St',
+      reviewCount: 38,
+      googleRating: 4.8,
+      gmbHours: 'Closed Opens 12 AM Mon',
+      niche: 'hvac',
+      visibleText:
+        'Furnace Repair AC Install Heat Pumps. Residential & light commercial only — units 5 tons and under. Send the form and a real human calls back.',
+    },
+    { hasStaticForm: true }
+  );
+  assert.equal(dutch.instantDisqualified, false);
+  assert.equal(dutch.qualified, true);
+  assert.equal(dutch.score, 65);
+  assert.equal(dutch.grade, 'B');
+
+  // 4. PE email domain (@turnpointservices.com) and non-hyphenated *-pros affiliate trigger Part 1 (0 pts)
+  const turnpointEmail = qualifyLead({
+    url: 'https://wolfgangscooling.com',
+    clinicName: 'Wolfgangs Cooling, Heating & Plumbing',
+    phone: '(480) 582-1810',
+    email: 'andrea.martinez@turnpointservices.com',
+    niche: 'hvac',
+    visibleText: 'Residential HVAC and plumbing repair in Phoenix, AZ.',
+  });
+  assert.equal(turnpointEmail.score, 0);
+  assert.equal(turnpointEmail.instantDisqualified, true);
+
+  // 5. Google Maps "Open 24 hours" + "24/7 emergency service" must not earn false closed-hours points from office hours footnote
+  const true247 = qualifyLead(
+    {
+      url: 'https://nardcoheating.com',
+      clinicName: 'Nardco Heating & Air Conditioning',
+      phone: '(765) 221-8187',
+      email: 'info@nardcoheating.com',
+      doctorName: 'David Sylvester (Owner)',
+      city: 'Carmel, IN',
+      streetAddress: '755 W Carmel Dr Ste B30',
+      hasFleetPhotos: true,
+      reviewCount: 292,
+      googleRating: 4.9,
+      gmbHours: 'Open 24 hours',
+      adSignals: { googleAds: true, lsaVerified: true, hasPaidAds: true },
+      niche: 'hvac',
+      visibleText:
+        'Residential HVAC & Plumbing since 1961. Our Business Hours Monday - Friday 8:00am - 4:00pm. Our Service Hours 24 / 7 emergency service 365 Days a Year. Schedule Online.',
+    },
+    { hasStaticForm: true, hasFleetPhotos: true }
+  );
+  assert.equal(true247.breakdown.painSignals.subScores.closedHours, 0);
+  assert.equal(true247.score, 68);
+  assert.equal(true247.grade, 'B');
+});

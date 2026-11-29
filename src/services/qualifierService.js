@@ -63,14 +63,14 @@ export function hasLiveSchedulerInText(text = '') {
 }
 
 export const HARD_BLOCKED_CHAIN_PATTERNS = [
-  /\bapex\s+service\s+partners\b/i,
-  /\bturnpoint\b/i,
+  /\bapex\s*service\s*partners/i,
+  /\bturnpoint/i,
   /\bchampions?\s+group\b/i,
-  /\bservice\s+champions\b/i,
+  /\bservice\s*champions/i,
   /\bblackstone\b/i,
   /\bcortec\b/i,
   /\bodyssey\b/i,
-  /\bwrench\s*group\b/i,
+  /\bwrench\s*group/i,
   /\bars\.com\b/i,
   /\bars\s*\/?\s*rescue\s*rooter\b/i,
   /\bserviceexperts\.com\b/i,
@@ -123,11 +123,23 @@ export const HARD_BLOCKED_CHAIN_PATTERNS = [
   /\bsummersphc\.com\b/i,
   /\bandersonpha\.com\b/i,
   /\bbillhowe\.com\b/i,
+  /\bpeterman\s*brothers\b/i,
+  /\bpetermanhvac\.com\b/i,
+  /\bwilliamscomfortair\.com\b/i,
+  /\bvarsityzone\.com\b/i,
+  /\bvarsity\s+zone\b/i,
+  /\bstanley\s+steemer\b/i,
+  /\bstanleysteemer\.com\b/i,
+  /\bdaikin\s+applied\b/i,
+  /\bdaikinapplied\.com\b/i,
+  /\bhomedepot\.com\b/i,
+  /\bthe\s+home\s+depot\b/i,
 ];
 
 const AFFILIATE_DOMAIN_PATTERNS = [
   /(^|\.)emergency-[a-z0-9-]+\./i,
   /[a-z0-9-]+-pros\./i,
+  /[a-z0-9]{4,}pros(?:phoenix|dallas|austin|carmel|indy|chicago|miami|hvac|plumbing|roofing|air|ac)\./i,
   /airconditioneremergency\./i,
   /emergencyhvacservices\./i,
   /emergency-hvac-repair\./i,
@@ -209,8 +221,8 @@ export function isAffiliateShellDomain(url = '', visibleText = '') {
   return { isAffiliate: false, reason: null };
 }
 
-export function isEnterpriseOrPeChain(url = '', companyName = '', visibleText = '') {
-  const target = `${url} ${companyName} ${(visibleText || '').slice(0, 3500)}`;
+export function isEnterpriseOrPeChain(url = '', companyName = '', visibleText = '', email = '') {
+  const target = `${url} ${companyName} ${email || ''} ${(visibleText || '').slice(0, 6000)}`;
   for (const pat of HARD_BLOCKED_CHAIN_PATTERNS) {
     if (pat.test(target)) {
       return { matched: true, reason: `Matched PE / National Franchise / Enterprise blocklist (${pat.source.replace(/\\b/g, '')})` };
@@ -383,23 +395,39 @@ function extractReviewMetrics(visibleText, jsonLd = null, explicitReviews = null
 }
 
 function detectResidentialFocus(visibleText = '', lead = {}) {
-  const hay = `${visibleText || ''} ${lead.clinicName || ''} ${lead.treatment || ''} ${lead.category || ''}`;
-  const isWrongCategory =
-    /\b(?:wholesale\s+supply|parts\s+distributor|supply\s+house|parts\s+wholesale|equipment\s+distributor|hvac\s+(?:supply|distributor|wholesale)|plumbing\s+(?:supply|wholesale)|electrical\s+supply|commercial\s+only|commercial\s+(?:&|and)\s+industrial(?:\s+only)?|we\s+do\s+not\s+service\s+residential|no\s+residential(?:\s+(?:calls?|service|work|jobs?))?|new\s+construction(?:\s+bids?)?\s+only|industrial\s+mechanical\s+contractor(?:\s+only)?)\b/i.test(
+  const categoryStr = String(lead.category || '');
+  const hay = `${visibleText || ''} ${lead.clinicName || ''} ${lead.treatment || ''} ${categoryStr}`;
+  const isWrongGmbCategory =
+    /\b(?:heating\s+equipment\s+supplier|plumbing\s+supply\s+store|equipment\s+supplier|appliance\s+repair\s+service|home\s+inspector|property\s+maintenance|carpet\s+cleaning\s+service|building\s+materials\s+store|consultant)\b/i.test(
+      categoryStr
+    );
+  const hasExplicitCommercialOnlyPhrase =
+    /\b(?:wholesale\s+supply|parts\s+distributor|supply\s+house|parts\s+wholesale|equipment\s+distributor|hvac\s+(?:supply|distributor|wholesale)|plumbing\s+(?:supply|wholesale)|electrical\s+supply|commercial\s+(?:&|and)\s+industrial(?:\s+only)?|we\s+do\s+not\s+service\s+residential|no\s+residential(?:\s+(?:calls?|service|work|jobs?))?|new\s+construction(?:\s+bids?)?\s+only|industrial\s+mechanical\s+contractor(?:\s+only)?)\b/i.test(
       hay
     ) ||
+    (/(?<!light\s)(?<!&\s)(?<!and\s)\bcommercial\s+only\b/i.test(hay) &&
+      !/\bresidential\b[^.]{0,35}\b(?:&|and|\/)?\s*(?:light\s+)?commercial(?:\s+services?)?\s+only\b/i.test(hay));
+  const isWrongCategory =
+    isWrongGmbCategory ||
+    hasExplicitCommercialOnlyPhrase ||
     (/\b(?:commercial\s+hvac|commercial\s+mechanical|industrial\s+refrigeration|design-build\s+mechanical)\b/i.test(hay) &&
-      !/\b(?:residential|homeowner|homeowners|home\s+comfort|your\s+home|house)\b/i.test(hay));
+      !/\b(?:residential|homeowner|homeowners|home\s+comfort|your\s+home|house|furnace|heat\s+pump|ac\s+repair)\b/i.test(hay));
 
   if (isWrongCategory) {
     return { pass: false, detail: 'Wrong category: Commercial-only, Wholesale Supply, Parts Distributor, or New-Construction-only' };
+  }
+
+  const isSecurityWall = /\b(?:just\s+a\s+moment|performing\s+security\s+verification|enable\s+javascript\s+and\s+cookies)\b/i.test(visibleText || '');
+  const tradeSiteRe = /\b(?:hvac|heating|cooling|air\s+conditioning|plumb|roof|electric|furnace|heat\s+pump|water\s+heater|drain|duct|restoration|flood|thermostat|compressor)\b/i;
+  if (visibleText && visibleText.length >= 140 && !isSecurityWall && !tradeSiteRe.test(visibleText)) {
+    return { pass: false, detail: 'Wrong category: Live website content is off-topic (no residential trade services found)' };
   }
 
   const hasResidentialSignals =
     /\b(?:residential|homeowner|homeowners|your\s+home|ac\s+repair|furnace|water\s+heater|drain|roof\s+repair|panel\s+upgrade|water\s+damage|emergency\s+(?:hvac|plumbing|heating|cooling|electrical|roofing))\b/i.test(
       hay
     );
-  const hasTradeSignal = /\b(?:hvac|heating|cooling|air\s+conditioning|plumb|roof|electric|flood|restoration)\b/i.test(hay);
+  const hasTradeSignal = tradeSiteRe.test(hay);
   return {
     pass: hasResidentialSignals || hasTradeSignal || Boolean(lead.niche && lead.niche !== 'medspa'),
     detail: hasResidentialSignals
@@ -462,11 +490,20 @@ function detectIntakeFriction(lead, auditData, visibleText) {
       (/request\s+(?:a\s+|an\s+)?(?:quote|estimate|service|appointment|callback)|fill\s+out\s+(?:the\s+|our\s+)?form|contact\s+us\s+today/i.test(text) &&
         !lead.hasLiveScheduler)
   );
-  const closesAt5OrWeekends =
+  const gmbHoursStr = String(lead.gmbHours || '');
+  const gmbClosedHours =
+    Boolean(lead.closedEveningsOrWeekends) ||
+    (/(?:^|\b)Closed\b/i.test(gmbHoursStr) && /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d+\s*AM)/i.test(gmbHoursStr)) ||
+    /Closes?\s+(?:5|6)(?::00)?\s*PM/i.test(gmbHoursStr);
+  const gmbOpen24With247Site =
+    /Open\s+24\s*hours/i.test(gmbHoursStr) &&
+    /24\s*\/\s*7\s*(?:emergency|service|dispatch|hours)/i.test(text);
+  const siteHoursClosed =
     /(?:mon|monday)[\s–-]+(?:fri|friday)[^.]{0,40}(?:4:30|5:00|5pm|5\s*pm|5:30|6:00|17:00)/i.test(text) ||
-    /closes?\s+at\s+(?:5|5:00)\s*pm|closed\s+(?:sat|sun|saturday|sunday|weekends?)/i.test(text) ||
+    /closes?\s+at\s+(?:5|5:00|6|6:00)\s*pm|closed\s+(?:sat|sun|saturday|sunday|weekends?)/i.test(text) ||
     /(?:7|8)(?::\d{2})?\s*am\s*[-–to]+\s*(?:4|5|6)(?::\d{2})?\s*pm/i.test(text) ||
     (lead.jsonLd?.openingHours || []).some((h) => /17:00|17:30|18:00|5:00\s*pm/i.test(h));
+  const closesAt5OrWeekends = gmbClosedHours || (!gmbOpen24With247Site && siteHoursClosed);
   const hasReviewComplaints = Boolean(
     auditData?.hasVoicemailComplaint ||
       /called\s+twice|nobody\s+picked\s+up|never\s+called\s+back|straight\s+to\s+voicemail|hard\s+to\s+reach|no\s+call\s*back|slow\s+callback/i.test(text)
@@ -620,7 +657,9 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     !lead.phone ||
     !lead.url ||
     lead.dataSource === 'unreachable' ||
-    /\b(?:domainmarket|this domain is for sale|account suspended|domain is parked)\b/i.test(`${lead.clinicName || ''} ${visibleText.slice(0, 600)}`);
+    /\b(?:domainmarket|this\s+domain\s+is\s+(?:actively\s+listed\s+)?for\s+sale|domain\s+for\s+sale|account\s+suspended|domain\s+is\s+parked|file\s+not\s+found\s*\(\s*404|target\s+url\s+returned\s+error\s+404|to\s+match\s+you\s+with\s+local\s+service\s+providers)\b/i.test(
+      `${lead.clinicName || ''} ${visibleText}`
+    );
   if (isDeadOrNoContact) {
     blocklistHits.push(
       !lead.phone
@@ -648,7 +687,7 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     blocklistHits.push(residential.detail);
   }
 
-  const chainCheck = isEnterpriseOrPeChain(lead.url, lead.clinicName, visibleText);
+  const chainCheck = isEnterpriseOrPeChain(lead.url, lead.clinicName, visibleText, lead.email);
   const isMultiLocChain = lead.multiLocation?.isMultiLocation === true || chainCheck.matched;
   if (isMultiLocChain) {
     blocklistHits.push(chainCheck.reason || `PE chain / national franchise: ${lead.multiLocation?.reason || 'blocked'}`);
