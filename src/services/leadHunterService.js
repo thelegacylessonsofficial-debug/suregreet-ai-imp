@@ -4,7 +4,6 @@ import { runDigitalAudit } from './auditorService.js';
 import { addProspect, getProspectById, updateProspect, getProspectDedupeIndex } from './outreachService.js';
 import { scrapeClinicWebsite, normalizeUrl } from './scraperService.js';
 import { qualifyLead, getQualificationBadge, DEFAULT_QUALIFY_THRESHOLD, getCityClimateProfile, isAffiliateShellDomain, isEnterpriseOrPeChain } from './qualifierService.js';
-import { sendTelegram } from './telegram.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -963,15 +962,7 @@ async function executeHuntPipeline({ city, niche, query, limit, minScore, notify
     }
   }
 
-  if (committedCount > 0 && notifyTelegram) {
-    const qualifiedList = enrichedLeads.filter((l) => l.savedToDb);
-    const avgScore = Math.round(qualifiedList.reduce((acc, l) => acc + (l.qualification?.score || 0), 0) / Math.max(qualifiedList.length, 1));
-    const topLines = qualifiedList.slice(0, 5).map((l) => `• *${l.clinicName}* — ${l.qualification?.score}/100 (${l.qualification?.grade})`).join('\n');
-    sendTelegram(
-      `🎯 *Lead Hunter Batch (${city})*\n\nCommitted to CRM: *${committedCount}* (Avg ${avgScore}/100)\nRejected: ${disqualifiedCount} | Duplicates: ${duplicateCount}\n\n${topLines}`
-    ).catch(() => {});
-  }
-
+  // Scraping / Lead Hunter commits silently without spamming Telegram alerts.
   const finalResult = {
     success: true,
     city,
@@ -997,18 +988,24 @@ async function executeHuntPipeline({ city, niche, query, limit, minScore, notify
 }
 
 /**
- * Starts a non-blocking background hunt job and returns jobId immediately (<50ms)
+ * Builds initial state for an async hunt job with scrape Telegram alerts disabled.
  */
-export function startHuntJob({ city = 'Los Angeles, CA', niche = 'hvac', query, limit = 5, minScore = DEFAULT_QUALIFY_THRESHOLD, notifyTelegram = true }) {
-  pruneOldJobs();
-  const jobId = crypto.randomBytes(8).toString('hex');
-  const job = {
+export function buildHuntJobState({
+  jobId = crypto.randomBytes(8).toString('hex'),
+  city = 'Los Angeles, CA',
+  niche = 'hvac',
+  limit = 5,
+  minScore = DEFAULT_QUALIFY_THRESHOLD,
+} = {}) {
+  const parsedMin = minScore !== undefined && minScore !== null && minScore !== '' ? Number(minScore) : DEFAULT_QUALIFY_THRESHOLD;
+  return {
     jobId,
     status: 'running',
     cancelled: false,
     city,
     niche,
-    minScore: Number(minScore) ?? DEFAULT_QUALIFY_THRESHOLD,
+    minScore: Number.isFinite(parsedMin) ? Math.min(Math.max(parsedMin, 0), 100) : DEFAULT_QUALIFY_THRESHOLD,
+    notifyTelegram: false,
     targetLimit: Math.min(Math.max(Number(limit) || 5, 1), 40),
     totalCandidates: 0,
     evaluatedCount: 0,
@@ -1021,9 +1018,18 @@ export function startHuntJob({ city = 'Los Angeles, CA', niche = 'hvac', query, 
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
+}
+
+/**
+ * Starts a non-blocking background hunt job and returns jobId immediately (<50ms)
+ */
+export function startHuntJob({ city = 'Los Angeles, CA', niche = 'hvac', query, limit = 5, minScore = DEFAULT_QUALIFY_THRESHOLD }) {
+  pruneOldJobs();
+  const job = buildHuntJobState({ city, niche, limit, minScore });
+  const { jobId } = job;
   huntJobs.set(jobId, job);
 
-  executeHuntPipeline({ city, niche, query, limit, minScore, notifyTelegram, job }).catch((err) => {
+  executeHuntPipeline({ city, niche, query, limit, minScore, notifyTelegram: false, job }).catch((err) => {
     console.error(`[LeadHunter Job ${jobId}] Failed:`, err);
     job.status = 'failed';
     job.error = err.message || 'Unknown error during hunt';
@@ -1037,7 +1043,7 @@ export function startHuntJob({ city = 'Los Angeles, CA', niche = 'hvac', query, 
 /**
  * Synchronous API runner (safely bounded to max 10 leads so direct API callers never hit Render proxy timeout)
  */
-export async function runAutonomousHunt({ city = 'Los Angeles, CA', niche = 'hvac', query, limit = 5, minScore = DEFAULT_QUALIFY_THRESHOLD, notifyTelegram = true }) {
+export async function runAutonomousHunt({ city = 'Los Angeles, CA', niche = 'hvac', query, limit = 5, minScore = DEFAULT_QUALIFY_THRESHOLD }) {
   const safeSyncLimit = Math.min(Math.max(Number(limit) || 5, 1), 10);
-  return await executeHuntPipeline({ city, niche, query, limit: safeSyncLimit, minScore, notifyTelegram });
+  return await executeHuntPipeline({ city, niche, query, limit: safeSyncLimit, minScore, notifyTelegram: false });
 }

@@ -11,6 +11,7 @@ import {
   commitLeadToSupabase,
   getNextCascadeCity,
   ORDERED_CASCADE_CITIES,
+  buildHuntJobState,
 } from '../src/services/leadHunterService.js';
 import { runDigitalAudit } from '../src/services/auditorService.js';
 
@@ -212,4 +213,17 @@ test('qualifyLead awards 10 ad points for explicit googleAds callers while prese
     visibleText: 'Mon-Fri 8am-5pm. Request a quote.',
   });
   assert.equal(gtmOnly.breakdown.fitAndUrgency.subScores.paidAds, 7);
+});
+
+test('buildHuntJobState disables Telegram notifications on scrape even if caller requests notifyTelegram=true', () => {
+  const job = buildHuntJobState({
+    city: 'Carmel, IN',
+    niche: 'hvac',
+    limit: 10,
+    minScore: 0,
+    notifyTelegram: true,
+  });
+  assert.equal(job.notifyTelegram, false);
+  assert.equal(job.minScore, 0);
+  assert.equal(job.status, 'running');
 });

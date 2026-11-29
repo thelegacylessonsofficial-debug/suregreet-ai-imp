@@ -303,7 +303,7 @@ scraperRouter.post('/bulk', async (req, res) => {
 
 // 4a. Async Non-Blocking Hunt Starter (Prevents Reverse Proxy 502 Timeouts)
 scraperRouter.post('/hunt/start', (req, res) => {
-  const { city, niche, query, limit, minScore, notifyTelegram } = req.body || {};
+  const { city, niche, query, limit, minScore } = req.body || {};
   try {
     const parsedMin = minScore !== undefined && minScore !== '' ? Number(minScore) : DEFAULT_QUALIFY_THRESHOLD;
     const job = startHuntJob({
@@ -312,7 +312,7 @@ scraperRouter.post('/hunt/start', (req, res) => {
       query,
       limit: Math.min(Math.max(Number(limit) || 10, 1), 40),
       minScore: Math.min(Math.max(Number.isFinite(parsedMin) ? parsedMin : DEFAULT_QUALIFY_THRESHOLD, 0), 100),
-      notifyTelegram: notifyTelegram !== false,
+      notifyTelegram: false,
     });
     res.status(202).json({ success: true, job });
   } catch (err) {
@@ -338,7 +338,7 @@ scraperRouter.post('/hunt/cancel/:jobId', (req, res) => {
 
 // 4d. Synchronous Autonomous Lead Hunter (kept for direct REST callers; capped safely inside service)
 scraperRouter.post('/hunt', async (req, res) => {
-  const { city, niche, query, limit, minScore, notifyTelegram } = req.body || {};
+  const { city, niche, query, limit, minScore } = req.body || {};
   try {
     const parsedMin = minScore !== undefined && minScore !== '' ? Number(minScore) : DEFAULT_QUALIFY_THRESHOLD;
     const result = await runAutonomousHunt({
@@ -347,7 +347,7 @@ scraperRouter.post('/hunt', async (req, res) => {
       query,
       limit: Math.min(Math.max(Number(limit) || 5, 1), 10),
       minScore: Math.min(Math.max(Number.isFinite(parsedMin) ? parsedMin : DEFAULT_QUALIFY_THRESHOLD, 0), 100),
-      notifyTelegram: notifyTelegram !== false,
+      notifyTelegram: false,
     });
     res.json(result);
   } catch (err) {
@@ -1098,7 +1098,7 @@ scraperRouter.get('/dashboard', (req, res) => {
           method: 'POST',
           credentials: 'include',
           headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ city, niche, limit, minScore, notifyTelegram: true }),
+          body: JSON.stringify({ city, niche, limit, minScore, notifyTelegram: false }),
         });
 
         const data = await res.json();
