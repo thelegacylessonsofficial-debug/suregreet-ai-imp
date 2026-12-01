@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { sendTelegram, generateCoFounderReply } from '../services/telegram.js';
 import { sendAutomationAlert } from '../services/alertService.js';
+import { getLivePipelineSnapshot } from '../services/outreachService.js';
 
 export const telegramRouter = Router();
 
@@ -14,10 +15,11 @@ telegramRouter.post('/', async (req, res) => {
 
       console.log(`[Telegram Webhook] Message from ${chatId}: "${incomingText}"`);
 
-      // Generate response
-      const reply = generateCoFounderReply(incomingText);
+      // Fetch real-time CRM stats so /tasks, /status, and /study never show stale numbers
+      const liveStats = await getLivePipelineSnapshot();
+      const reply = generateCoFounderReply(incomingText, liveStats);
 
-      // Send asynchronously without blocking response
+      // Send asynchronously without blocking Telegram 200 OK
       sendTelegram(reply, chatId).catch((err) => {
         console.error('[Telegram Webhook] Error replying to chat:', err.message);
       });
@@ -33,6 +35,5 @@ telegramRouter.post('/', async (req, res) => {
     });
   }
 
-  // Telegram expects 200 OK immediately
   return res.status(200).json({ ok: true });
 });

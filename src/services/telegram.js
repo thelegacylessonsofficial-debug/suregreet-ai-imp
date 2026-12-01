@@ -1,7 +1,22 @@
 import axios from 'axios';
+import { DateTime } from 'luxon';
+import {
+  IST_ZONE,
+  getPlaybookDayNumber,
+  getPlaybookDaySpec,
+  formatPlaybookDayReply,
+  formatCommentPlaybookReply,
+  formatDmPlaybookReply,
+  formatMathReply,
+} from './facebookPlaybookService.js';
 
 export const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '9139255800:AAEEZYySb6jGEwObsvYroCgc1qjLDR0ufiI';
 export const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || '7076170210';
+
+/** Escapes Markdown v1 metacharacters in dynamic DB strings so Telegram parsing stays intact. */
+function cleanMd(str) {
+  return String(str || '').replace(/([*_`\[])/g, '');
+}
 
 export async function sendTelegram(text, chatId = TELEGRAM_CHAT_ID) {
   const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
@@ -53,73 +68,121 @@ export async function sendTelegramHtml(html, chatId = TELEGRAM_CHAT_ID) {
   }
 }
 
-export function generateCoFounderReply(userText) {
+export function generateCoFounderReply(userText, liveStats = {}, nowIST = DateTime.now().setZone(IST_ZONE)) {
   const textLower = (userText || '').trim().toLowerCase();
+  const dayNum = getPlaybookDayNumber(nowIST);
+  const spec = getPlaybookDaySpec(dayNum);
 
-  if (textLower.includes('/start') || textLower.includes('hello') || textLower.includes('hi')) {
+  const totalLeads = liveStats.totalLeads ?? 0;
+  const hvacLeads = liveStats.hvacLeads ?? 0;
+  const hvacWithPhone = liveStats.hvacWithPhone ?? 0;
+  const emailsSent = liveStats.emailsSent ?? 0;
+  const repliedLeads = liveStats.repliedLeads ?? 0;
+  const bookedLeads = liveStats.bookedLeads ?? 0;
+  const studyTargets = Array.isArray(liveStats.hvacCallTargets) ? liveStats.hvacCallTargets : [];
+
+  if (textLower.includes('/start') || textLower === 'hello' || textLower === 'hi' || textLower === 'hey') {
     return (
-      "🔥 *SureGreet AI Co-Founder Online!*\n\n" +
-      "Hey Archit! I'm active and listening 24/7.\n\n" +
-      "Quick commands:\n" +
-      "👉 `/tasks` — See today's non-negotiable priorities\n" +
-      "👉 `/status` — View 10-client pipeline & revenue\n" +
-      "👉 `/roadmap` — Review our 30-day zero-budget plan\n" +
-      "👉 `/audit` — Get the MedSpa outreach script\n\n" +
-      "Or message me anything you're working on!"
-    );
-  } else if (
-    textLower.includes('/tasks') || 
-    textLower.includes('/task') || 
-    textLower.includes('task') || 
-    textLower.includes('todo') || 
-    textLower.includes('to-do') || 
-    textLower.includes('to do') ||
-    textLower.includes('#imp') ||
-    textLower.includes('imp') ||
-    textLower === 'tasks' ||
-    textLower === 'task'
-  ) {
-    return (
-      "🚨 *PHASE 2: OUTBOUND WAR ROOM (Product 100% Frozen)*\n\n" +
-      "Code & setup are DONE. Zero development allowed.\n\n" +
-      "🎯 *TODAY'S 3 NON-NEGOTIABLE RGAs:*\n" +
-      "1. 📹 *Record 75s Loom*: Open demo_medspa/index.html & record your screen demo.\n" +
-      "2. 📲 *Send 5 Audits*: DM/email the 5 clinics in leads/agency_crm.md.\n" +
-      "3. 🎙️ *10 Front-Desk Calls*: Dial 10 clinic lines with the gatekeeper script.\n\n" +
-      "Stop building. Start closing. Let's get Client #1! 🔥"
-    );
-  } else if (textLower.includes('/status') || textLower.includes('status')) {
-    return (
-      "📊 *SUREGREET AI PIPELINE STATUS*\n\n" +
-      "• Active Retainers: 0/10\n" +
-      "• Target MRR: $5,000–$10,000 (₹5L–₹8.5L)\n" +
-      "• Core Offer: AI Receptionist + Speed-to-Lead\n" +
-      "• Next Milestone: First 2 Free Video Testimonials\n\n" +
-      "Keep the momentum rolling, Founder!"
-    );
-  } else if (textLower.includes('/roadmap') || textLower.includes('roadmap')) {
-    return (
-      "🗺️ *30-DAY ZERO-BUDGET ROADMAP*\n\n" +
-      "• *Week 1*: Cloud Bot & Website live for $0.\n" +
-      "• *Week 2*: 2 Free Skool Pilots secured.\n" +
-      "• *Week 3*: Deliver systems & extract 2 video reviews.\n" +
-      "• *Week 4*: Close Client #1 at $1,000/mo retainer!"
-    );
-  } else if (textLower.includes('/audit') || textLower.includes('script')) {
-    return (
-      "📲 *MEDSPA 75-SECOND AUDIT SCRIPT*\n\n" +
-      '"Hey [Doctor Name], I submitted an inquiry on your Morpheus8 ad last night at 7:45 PM.\n\n' +
-      "Your front desk was closed, but 78% of high-intent patients book with whoever texts back in 5 minutes.\n\n" +
-      "I built a 60-second video showing how SureGreet AI greets ad leads in under 30 seconds and collects deposits on autopilot: [Link]\n\n" +
-      'Open to taking a peek? — Archit"'
-    );
-  } else {
-    return (
-      `⚡ *SureGreet AI Co-Founder Received:* "${userText}"\n\n` +
-      "Message logged in agency memory! Keep pushing on today's priorities. " +
-      "Type `/tasks` for your daily to-do list."
+      `🔥 *SureGreet AI Co-Founder Online (Day ${dayNum}/30)*\n\n` +
+      `Hey Archit. Zero fluff — here are your live commands:\n\n` +
+      `👉 \`/tasks\` — Today's Top 3 RGAs + Supabase check\n` +
+      `👉 \`/fb\` — Today's HVAC FB Playbook (Day ${dayNum})\n` +
+      `👉 \`/aaa\` — Comment templates & A.A.A. rules\n` +
+      `👉 \`/study\` — 40-Call Study guide + 5 HVAC numbers\n` +
+      `👉 \`/dm\` — Inbound DM & objection scripts\n` +
+      `👉 \`/math\` — Missed-call $117k/yr math\n` +
+      `👉 \`/status\` — Real CRM & outreach metrics\n\n` +
+      `What are you shipping right now?`
     );
   }
+
+  if (textLower.includes('/fb') || textLower.includes('/day') || textLower.includes('/today') || textLower.includes('facebook') || textLower.includes('playbook')) {
+    return formatPlaybookDayReply(nowIST);
+  }
+
+  if (textLower.includes('/aaa') || textLower.includes('/comment')) {
+    return formatCommentPlaybookReply();
+  }
+
+  if (textLower.includes('/dm') || textLower.includes('objection')) {
+    return formatDmPlaybookReply();
+  }
+
+  if (textLower.includes('/math') || textLower.includes('formula')) {
+    return formatMathReply();
+  }
+
+  if (textLower.includes('/study') || textLower.includes('call study') || textLower.includes('40')) {
+    const numLines = studyTargets.length > 0
+      ? studyTargets.map((t, i) => `${i + 1}. *${cleanMd(t.clinicName)}* (${cleanMd(t.city)}) -> \`${cleanMd(t.phone)}\``).join('\n')
+      : 'Pull 40 HVAC companies from Google Maps across 4-5 US time zones.';
+
+    return (
+      `📞 *ASSET #1: 40-SHOP AFTER-HOURS CALL STUDY*\n` +
+      `*Best IST Windows*: 5:00-7:00 PM IST (early US AM) or Sat/Sun 7:00-9:30 AM IST (US Fri/Sat night).\n` +
+      `*Rules*: Call as a polite human asking repair availability. NEVER use AI voices. NEVER publish names.\n\n` +
+      `🔥 *${hvacWithPhone} HVAC Numbers Ready in Supabase:*\n` +
+      `${numLines}\n\n` +
+      `Log: Live Answer / VM / Full VM / Tone / Callback time (<1h, Same day, Never).`
+    );
+  }
+
+  if (
+    textLower.includes('/tasks') ||
+    textLower.includes('/task') ||
+    textLower.includes('task') ||
+    textLower.includes('todo') ||
+    textLower.includes('to-do') ||
+    textLower.includes('to do') ||
+    textLower.includes('#imp') ||
+    textLower.includes('imp')
+  ) {
+    return (
+      `🎯 *SUREGREET AI DAY ${dayNum}/30 EXECUTION BOARD*\n` +
+      `📌 *FB Phase*: ${spec.phase}\n\n` +
+      `1. 💰 *Direct Revenue (CRM -> ${totalLeads} leads / ${emailsSent} sent)*:\n` +
+      `${emailsSent === 0 ? '🚨 Activate queued HVAC prospects in /outreach/prospects?key=suregreet2026! & prep live HVAC Retell Demo Line.' : 'Keep active outbound running + follow up opens/replies.'}\n\n` +
+      `2. 💬 *FB Groups (60m MAX cap)*:\n` +
+      `• ${spec.commentTarget}\n` +
+      `• ${spec.postDirective}\n\n` +
+      `3. 📞 *Asset Build (Day ${dayNum})*:\n` +
+      `• ${spec.assetMilestone}\n\n` +
+      `Tap \`/fb\` for exact Day ${dayNum} post copy or \`/study\` for HVAC numbers to dial.`
+    );
+  }
+
+  if (textLower.includes('/status') || textLower.includes('status')) {
+    return (
+      `📊 *SUREGREET AI LIVE TELEMETRY*\n\n` +
+      `• *Playbook Progress*: Day ${dayNum} of 30 (${spec.phase})\n` +
+      `• *Supabase Total Leads*: ${totalLeads} (${hvacLeads} HVAC / ${hvacWithPhone} w/ phone)\n` +
+      `• *Cold Emails Sent*: ${emailsSent}\n` +
+      `• *Prospect Replies*: ${repliedLeads}\n` +
+      `• *Meetings Booked*: ${bookedLeads}\n\n` +
+      (emailsSent === 0
+        ? `⚠️ *Reality Check*: 0 dispatches = $0 MRR. Do NOT spend 30 days hiding inside Facebook comments while ${hvacLeads} qualified HVAC leads sit uncontacted.`
+        : `Keep executing both direct outreach and 60m/day FB authority.`)
+    );
+  }
+
+  if (textLower.includes('/roadmap') || textLower.includes('roadmap')) {
+    return (
+      `🗺️ *30-DAY HVAC EXECUTION ROADMAP*\n\n` +
+      `• *Days 1-10*: 10-15 A.A.A. comments/day (0 posts), finish 40-Call Study, switch Retell to live HVAC Demo Line, activate Supabase HVAC leads.\n` +
+      `• *Days 11-17 (Week 2)*: Teach posts (Money math $117k/yr, 5 No-heat triage Qs, Poll, Voicemail story).\n` +
+      `• *Days 18-24 (Week 3)*: Prove posts (40-Call Study results, Buyer Checklist, Stump-the-Agent TEST line).\n` +
+      `• *Days 25-30 (Week 4)*: Honest limits, Pilot story, $5-10/day Click-to-Messenger Ads.`
+    );
+  }
+
+  if (textLower.includes('/audit') || textLower.includes('script')) {
+    return formatDmPlaybookReply();
+  }
+
+  return (
+    `⚡ *Co-Founder Logged*: "${cleanMd(userText).slice(0, 120)}"\n\n` +
+    `Playbook Day *${dayNum}/30* is active. Commands: \`/tasks\`, \`/fb\`, \`/aaa\`, \`/study\`, \`/dm\`, \`/math\`, \`/status\`.`
+  );
 }
 
 export async function setTelegramWebhook(renderUrl) {

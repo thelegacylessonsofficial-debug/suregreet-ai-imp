@@ -499,3 +499,46 @@ export async function activateProspect(idOrEmail) {
 
   return await sendOutreachStep({ prospectId: prospect.id, stepNumber: 1 });
 }
+
+/**
+ * Computes real-time pipeline counts & HVAC study call targets from Supabase.
+ */
+export async function getLivePipelineSnapshot() {
+  try {
+    const res = await supabaseFetch(
+      '/prospects?select=id,clinic_name,doctor_name,city,phone,niche,status,current_step,last_sent_at&order=created_at.desc&limit=500'
+    );
+    const rows = res.ok && Array.isArray(res.data) ? res.data : [];
+    const hvacRows = rows.filter((r) => r.niche === 'hvac');
+    const hvacWithPhoneList = hvacRows.filter((r) => r.phone && String(r.phone).trim());
+    return {
+      totalLeads: rows.length,
+      hvacLeads: hvacRows.length,
+      hvacWithPhone: hvacWithPhoneList.length,
+      pendingLeads: rows.filter((r) => r.status === 'pending').length,
+      activeLeads: rows.filter((r) => r.status === 'active').length,
+      repliedLeads: rows.filter((r) => r.status === 'replied').length,
+      bookedLeads: rows.filter((r) => r.status === 'meeting_booked').length,
+      emailsSent: rows.filter((r) => Boolean(r.last_sent_at) || Number(r.current_step || 0) > 0).length,
+      hvacCallTargets: hvacWithPhoneList.slice(0, 5).map((r) => ({
+        clinicName: r.clinic_name || 'HVAC Shop',
+        city: r.city || 'US',
+        phone: r.phone,
+        status: r.status || 'pending',
+      })),
+    };
+  } catch (err) {
+    console.error('[OutreachService] Snapshot error:', err.message);
+    return {
+      totalLeads: 0,
+      hvacLeads: 0,
+      hvacWithPhone: 0,
+      pendingLeads: 0,
+      activeLeads: 0,
+      repliedLeads: 0,
+      bookedLeads: 0,
+      emailsSent: 0,
+      hvacCallTargets: [],
+    };
+  }
+}

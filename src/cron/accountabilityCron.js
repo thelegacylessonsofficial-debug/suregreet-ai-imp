@@ -1,103 +1,110 @@
 import cron from 'node-cron';
+import { DateTime } from 'luxon';
 import { sendTelegram } from '../services/telegram.js';
 import { sendAutomationAlert } from '../services/alertService.js';
+import { getLivePipelineSnapshot } from '../services/outreachService.js';
+import {
+  IST_ZONE,
+  findDueReminderSlot,
+  formatSlotReminder,
+} from '../services/facebookPlaybookService.js';
+
+// Prevents duplicate Telegram pushes within the same IST date + slot window
+const sentSlotsToday = new Set();
+
+function getSlotKey(nowIST, slotId) {
+  return `${nowIST.setZone(IST_ZONE).toFormat('yyyy-MM-dd')}:${slotId}`;
+}
+
+/**
+ * Executes a reminder slot safely with per-day deduplication (unless forced).
+ */
+export async function dispatchAccountabilitySlot(slotId, { nowIST = DateTime.now().setZone(IST_ZONE), force = false, dryRun = false } = {}) {
+  const slotKey = getSlotKey(nowIST, slotId);
+
+  if (!force && sentSlotsToday.has(slotKey)) {
+    return { skipped: true, reason: 'already_sent_today', slotId, slotKey };
+  }
+
+  const liveStats = await getLivePipelineSnapshot();
+  const message = formatSlotReminder(slotId, nowIST, liveStats);
+
+  if (dryRun) {
+    return { dryRun: true, sent: false, slotId, slotKey, message, liveStats };
+  }
+
+  const tgRes = await sendTelegram(message);
+  if (tgRes) {
+    sentSlotsToday.add(slotKey);
+  }
+
+  return {
+    sent: Boolean(tgRes),
+    slotId,
+    slotKey,
+    liveStats,
+    message,
+  };
+}
+
+/**
+ * Checks whether a timed HVAC Playbook reminder is currently due (used by HTTP keep-alive ticks
+ * so Render Free Tier wake-ups also catch timely reminders within a 25-minute window).
+ */
+export async function runAccountabilityTick({ forceSlot = null, nowOverride = null, dryRun = false } = {}) {
+  const nowIST = nowOverride
+    ? DateTime.fromISO(nowOverride, { zone: IST_ZONE })
+    : DateTime.now().setZone(IST_ZONE);
+
+  if (forceSlot) {
+    return await dispatchAccountabilitySlot(forceSlot, { nowIST, force: true, dryRun });
+  }
+
+  const dueSlot = findDueReminderSlot(nowIST, 25);
+  if (!dueSlot) {
+    return {
+      skipped: true,
+      reason: 'outside_reminder_windows',
+      currentIST: nowIST.toISO(),
+    };
+  }
+
+  return await dispatchAccountabilitySlot(dueSlot.id, { nowIST, force: false, dryRun });
+}
 
 export function initAccountabilityCron() {
-  const istTimezone = 'Asia/Kolkata';
+  const runScheduled = async (slotId, actionName) => {
+    try {
+      console.log(`[Accountability Cron] Firing ${slotId} (${actionName})...`);
+      await dispatchAccountabilitySlot(slotId);
+    } catch (err) {
+      console.error(`[Accountability Cron] ${slotId} failed:`, err.message);
+      await sendAutomationAlert({
+        automationName: 'HVAC Playbook & Accountability Cron',
+        action: actionName,
+        error: err,
+        severity: 'MEDIUM',
+      });
+    }
+  };
 
-  // 1. 07:30 AM IST — Morning Kickoff
-  cron.schedule(
-    '30 7 * * *',
-    async () => {
-      try {
-        console.log('[Accountability Cron] Firing Morning Kickoff (07:30 AM IST)...');
-        await sendTelegram(
-          '🌅 *Good Morning Archit!*\n' +
-          '⏰ 07:30 AM IST — School kickoff. Keep your head high. Afternoon study block starts at 2:30 PM.'
-        );
-      } catch (err) {
-        console.error('[Accountability Cron] Morning Kickoff failed:', err.message);
-        await sendAutomationAlert({
-          automationName: 'Telegram Morning Kickoff Alarm',
-          action: 'morning_kickoff_0730_IST',
-          error: err,
-          severity: 'MEDIUM',
-        });
-      }
-    },
-    { timezone: istTimezone }
-  );
+  // 1. 07:30 AM IST (Daily) — Morning Playbook Briefing & Asset Target
+  cron.schedule('30 7 * * *', () => runScheduled('morning_briefing', 'morning_0730_IST'), { timezone: IST_ZONE });
 
-  // 2. 02:30 PM IST — Afternoon Agency Sprint
-  cron.schedule(
-    '30 14 * * *',
-    async () => {
-      try {
-        console.log('[Accountability Cron] Firing Afternoon Agency Sprint (02:30 PM IST)...');
-        await sendTelegram(
-          '⚡ *SureGreet AI Afternoon Sprint (02:30 PM IST)*\n\n' +
-          'Time to execute: Profile launch, lead finder testing, and Skool pilot post!\n' +
-          'Type `/tasks` on Telegram to see your full daily checklist.'
-        );
-      } catch (err) {
-        console.error('[Accountability Cron] Afternoon Sprint failed:', err.message);
-        await sendAutomationAlert({
-          automationName: 'Telegram Afternoon Sprint Alarm',
-          action: 'afternoon_sprint_1430_IST',
-          error: err,
-          severity: 'MEDIUM',
-        });
-      }
-    },
-    { timezone: istTimezone }
-  );
+  // 2. 08:30 AM IST (Sat & Sun) — US Fri/Sat Night After-Hours Study Call Window
+  cron.schedule('30 8 * * 6,0', () => runScheduled('weekend_study_calls', 'weekend_study_0830_IST'), { timezone: IST_ZONE });
 
-  // 3. 06:30 PM IST — US Outreach Launch
-  cron.schedule(
-    '30 18 * * *',
-    async () => {
-      try {
-        console.log('[Accountability Cron] Firing US Outreach Launch (06:30 PM IST)...');
-        await sendTelegram(
-          '🚀 *SUREGREET AI US SHIFT (06:30 PM IST / 09:00 AM EST)*\n' +
-          'US MedSpas are open! Time for outreach & client acquisition.'
-        );
-      } catch (err) {
-        console.error('[Accountability Cron] Outreach Launch failed:', err.message);
-        await sendAutomationAlert({
-          automationName: 'Telegram US Outreach Alarm',
-          action: 'outreach_launch_1830_IST',
-          error: err,
-          severity: 'MEDIUM',
-        });
-      }
-    },
-    { timezone: istTimezone }
-  );
+  // 3. 05:00 PM IST (06:30 AM EST) — FB Block 1: Scan + 5-7 Comments + Day 11+ Post + Pre-Open Calls
+  cron.schedule('0 17 * * *', () => runScheduled('block1_scan_post_call', 'fb_block1_1700_IST'), { timezone: IST_ZONE });
 
-  // 4. Hourly #imp Daily Tasks Accountability Reminder (07:00 AM - 11:00 PM IST)
-  cron.schedule(
-    '0 7-23 * * *',
-    async () => {
-      try {
-        console.log('[Accountability Cron] Firing Hourly #imp Daily Task Reminder...');
-        const hour = new Date().toLocaleTimeString('en-US', { timeZone: istTimezone, hour: '2-digit', minute: '2-digit', hour12: true });
-        await sendTelegram(
-          `🔔 *HOURLY #IMP DAILY TASK CHECK (${hour} IST)*\n\n` +
-          `Archit, Co-Founder here. Status check on your 5 critical priorities:\n` +
-          `1. 🎙️ Fix Retell Voice check & production-ready\n` +
-          `2. 🌐 SureGreet website production-ready\n` +
-          `3. 💡 Ideas for demo video & organic content\n` +
-          `4. 🏥 Demo MedSpa website build\n` +
-          `5. 📚 Learn sales for min 4 hours\n\n` +
-          `Type your progress or /tasks right now!`
-        );
-      } catch (err) {
-        console.error('[Accountability Cron] Hourly check failed:', err.message);
-      }
-    },
-    { timezone: istTimezone }
-  );
+  // 4. 07:00 PM IST (08:30 AM EST) — FB Block 2: Reply + Comments + US 9 AM Cold Email Gate
+  cron.schedule('0 19 * * *', () => runScheduled('block2_comments_and_email', 'fb_block2_1900_IST'), { timezone: IST_ZONE });
 
-  console.log('[Cron] Initialized daily + hourly Telegram accountability alarms.');
+  // 5. 09:30 PM IST (11:00 AM EST) — Inbound DMs + Demo Line Check + 60m Cap Stop
+  cron.schedule('30 21 * * *', () => runScheduled('block3_dms_and_demo', 'fb_block3_2130_IST'), { timezone: IST_ZONE });
+
+  // 6. 11:00 PM IST (12:30 PM EST) — EOD Accountability Audit (+ Sunday 5-Question Review)
+  cron.schedule('0 23 * * *', () => runScheduled('eod_lockin', 'eod_2300_IST'), { timezone: IST_ZONE });
+
+  console.log('[Cron] Initialized 30-Day HVAC FB Playbook & RGA Telegram alarms (07:30, Wknd 08:30, 17:00, 19:00, 21:30, 23:00 IST).');
 }

@@ -13,11 +13,13 @@ import { outreachRouter } from './routes/outreachRoutes.js';
 import { scraperRouter } from './routes/scraperRoutes.js';
 import { inboxRouter } from './routes/inboxWebhook.js';
 import { initReminderCron, runDailyReminders, runHourlyOneHourReminders } from './cron/reminderCron.js';
-import { initAccountabilityCron } from './cron/accountabilityCron.js';
+import { initAccountabilityCron, runAccountabilityTick } from './cron/accountabilityCron.js';
 import { initOutreachCron, runOutreachQueueWorker } from './cron/outreachCron.js';
 import { setTelegramWebhook, sendTelegram } from './services/telegram.js';
 import { sendAutomationAlert, getRecentAlerts } from './services/alertService.js';
 import { requireAdminAuth } from './middleware/auth.js';
+import { getPlaybookDayNumber, getPlaybookDaySpec, REMINDER_SLOTS, IST_ZONE } from './services/facebookPlaybookService.js';
+import { DateTime } from 'luxon';
 
 const app = express();
 
@@ -184,6 +186,38 @@ app.all('/test/run-outreach-queue', async (req, res) => {
   } catch (err) {
     res.status(500).json({ status: 'error', message: err.message });
   }
+});
+
+// Timely HVAC Facebook Playbook & RGA Telegram Tick (ideal for 10-15m cron-job.org keep-alive ping)
+app.all('/test/run-accountability-tick', async (req, res) => {
+  try {
+    const forceSlot = req.query.slot || req.body?.slot || null;
+    const dryRun = req.query.dry === 'true' || req.body?.dry === true;
+    const nowOverride = req.query.now || req.body?.now || null;
+    const withOutreach = req.query.with_outreach !== 'false';
+
+    const accountability = await runAccountabilityTick({ forceSlot, nowOverride, dryRun });
+    const outreach = withOutreach && !dryRun
+      ? await runOutreachQueueWorker({ force: false })
+      : { skipped: true };
+
+    res.json({ status: 'success', accountability, outreach });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// Inspect current 30-day HVAC Facebook Playbook day & reminder windows
+app.get('/test/fb-playbook', (req, res) => {
+  const nowIST = DateTime.now().setZone(IST_ZONE);
+  const day = getPlaybookDayNumber(nowIST);
+  res.json({
+    status: 'success',
+    currentIST: nowIST.toISO(),
+    day,
+    spec: getPlaybookDaySpec(day),
+    reminderSlots: REMINDER_SLOTS,
+  });
 });
 
 // Global Express Error Middleware
