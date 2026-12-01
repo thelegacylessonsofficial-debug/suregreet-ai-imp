@@ -88,23 +88,26 @@ export function initAccountabilityCron() {
     }
   };
 
-  // 1. 07:30 AM IST (Daily) — Morning Playbook Briefing & Asset Target
+  // 1. 07:30 AM IST (Daily) — Morning Cold Call + Playbook Briefing
   cron.schedule('30 7 * * *', () => runScheduled('morning_briefing', 'morning_0730_IST'), { timezone: IST_ZONE });
 
   // 2. 08:30 AM IST (Sat & Sun) — US Fri/Sat Night After-Hours Study Call Window
   cron.schedule('30 8 * * 6,0', () => runScheduled('weekend_study_calls', 'weekend_study_0830_IST'), { timezone: IST_ZONE });
 
-  // 3. 05:00 PM IST (06:30 AM EST) — FB Block 1: Scan + 5-7 Comments + Day 11+ Post + Pre-Open Calls
-  cron.schedule('0 17 * * *', () => runScheduled('block1_scan_post_call', 'fb_block1_1700_IST'), { timezone: IST_ZONE });
+  // 3. 05:30 PM IST (07:00 AM EST) — FB Block 1 (30m) + 6:15 PM Pre-Flight Prep
+  cron.schedule('30 17 * * *', () => runScheduled('block1_scan_post_call', 'fb_block1_1730_IST'), { timezone: IST_ZONE });
 
-  // 4. 07:00 PM IST (08:30 AM EST) — FB Block 2: Reply + Comments + US 9 AM Cold Email Gate
-  cron.schedule('0 19 * * *', () => runScheduled('block2_comments_and_email', 'fb_block2_1900_IST'), { timezone: IST_ZONE });
+  // 4. 06:30 PM IST (08:00 AM EST) — Golden Hour Dial Block #1 (10-12 Dials)
+  cron.schedule('30 18 * * *', () => runScheduled('golden_dial_block1', 'golden_dial1_1830_IST'), { timezone: IST_ZONE });
 
-  // 5. 09:30 PM IST (11:00 AM EST) — Inbound DMs + Demo Line Check + 60m Cap Stop
+  // 5. 08:15 PM IST (09:45 AM EST / 08:45 AM CST) — Texas/West Golden Dial Block #2 + Email Gate
+  cron.schedule('15 20 * * *', () => runScheduled('golden_dial_block2', 'golden_dial2_2015_IST'), { timezone: IST_ZONE });
+
+  // 6. 09:30 PM IST (11:00 AM EST) — Inbound FB DMs + Demo Line Check + 60m Cap Stop
   cron.schedule('30 21 * * *', () => runScheduled('block3_dms_and_demo', 'fb_block3_2130_IST'), { timezone: IST_ZONE });
 
-  // 6. 11:00 PM IST (12:30 PM EST) — EOD Accountability Audit (+ Sunday 5-Question Review)
+  // 7. 11:00 PM IST (12:30 PM EST) — EOD Scoreboard + Recording Audit (+ Sunday Review)
   cron.schedule('0 23 * * *', () => runScheduled('eod_lockin', 'eod_2300_IST'), { timezone: IST_ZONE });
 
-  console.log('[Cron] Initialized 30-Day HVAC FB Playbook & RGA Telegram alarms (07:30, Wknd 08:30, 17:00, 19:00, 21:30, 23:00 IST).');
+  console.log('[Cron] Initialized Cold Calling Golden-Hour + 30-Day HVAC FB Playbook alarms (07:30, Wknd 08:30, 17:30, 18:30, 20:15, 21:30, 23:00 IST).');
 }

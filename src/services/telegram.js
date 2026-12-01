@@ -9,6 +9,12 @@ import {
   formatDmPlaybookReply,
   formatMathReply,
 } from './facebookPlaybookService.js';
+import {
+  formatGoldenWindowReply,
+  formatScreenplayReply,
+  formatColdCallGapsReply,
+  formatPreFlightPrepReply,
+} from './coldCallingService.js';
 
 export const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '9139255800:AAEEZYySb6jGEwObsvYroCgc1qjLDR0ufiI';
 export const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || '7076170210';
@@ -85,15 +91,31 @@ export function generateCoFounderReply(userText, liveStats = {}, nowIST = DateTi
     return (
       `🔥 *SureGreet AI Co-Founder Online (Day ${dayNum}/30)*\n\n` +
       `Hey Archit. Zero fluff — here are your live commands:\n\n` +
-      `👉 \`/tasks\` — Today's Top 3 RGAs + Supabase check\n` +
+      `👉 \`/tasks\` — Today's Top 3 RGAs (Dials + Emails + FB)\n` +
+      `👉 \`/call\` — US Golden Hours (IST) & live HVAC numbers\n` +
+      `👉 \`/script\` — Word-for-word PBO cold call screenplay\n` +
+      `👉 \`/obj\` — Gap scripts (objections, gatekeeper, VM, audit)\n` +
+      `👉 \`/prep\` — 10-min pre-flight discipline exercises\n` +
       `👉 \`/fb\` — Today's HVAC FB Playbook (Day ${dayNum})\n` +
-      `👉 \`/aaa\` — Comment templates & A.A.A. rules\n` +
-      `👉 \`/study\` — 40-Call Study guide + 5 HVAC numbers\n` +
-      `👉 \`/dm\` — Inbound DM & objection scripts\n` +
-      `👉 \`/math\` — Missed-call $117k/yr math\n` +
-      `👉 \`/status\` — Real CRM & outreach metrics\n\n` +
+      `👉 \`/aaa\` | \`/study\` | \`/dm\` | \`/math\` | \`/status\`\n\n` +
       `What are you shipping right now?`
     );
+  }
+
+  if (textLower.includes('/call') || textLower.includes('/golden') || textLower.includes('/dial') || textLower.includes('golden')) {
+    return formatGoldenWindowReply(liveStats, nowIST);
+  }
+
+  if (textLower.includes('/script') || textLower.includes('/pbo') || textLower.includes('screenplay')) {
+    return formatScreenplayReply();
+  }
+
+  if (textLower.includes('/obj') || textLower.includes('/gap')) {
+    return formatColdCallGapsReply();
+  }
+
+  if (textLower.includes('/prep') || textLower.includes('/drill') || textLower.includes('exercise')) {
+    return formatPreFlightPrepReply(nowIST);
   }
 
   if (textLower.includes('/fb') || textLower.includes('/day') || textLower.includes('/today') || textLower.includes('facebook') || textLower.includes('playbook')) {
@@ -139,15 +161,15 @@ export function generateCoFounderReply(userText, liveStats = {}, nowIST = DateTi
   ) {
     return (
       `🎯 *SUREGREET AI DAY ${dayNum}/30 EXECUTION BOARD*\n` +
-      `📌 *FB Phase*: ${spec.phase}\n\n` +
-      `1. 💰 *Direct Revenue (CRM -> ${totalLeads} leads / ${emailsSent} sent)*:\n` +
-      `${emailsSent === 0 ? '🚨 Activate queued HVAC prospects in /outreach/prospects?key=suregreet2026! & prep live HVAC Retell Demo Line.' : 'Keep active outbound running + follow up opens/replies.'}\n\n` +
-      `2. 💬 *FB Groups (60m MAX cap)*:\n` +
+      `💰 *Goal*: $5,000 by Mar 30, 2027 (Dec 31 Milestone: $500)\n\n` +
+      `1. 📞 *Cold Calls (Golden Hours 6:30-10:15 PM IST)*:\n` +
+      `• Place *19-20 dials* using \`/script\` (same screenplay, slow peer pitch, soft ask). Tap \`/call\` for ${hvacWithPhone} HVAC numbers!\n\n` +
+      `2. 📧 *Direct Email Queue (CRM: ${totalLeads} leads | ${emailsSent} sent)*:\n` +
+      `${emailsSent === 0 ? '🚨 Activate HVAC prospects in /outreach/prospects?key=suregreet2026! & send Touch 1 after each dial.' : 'Keep Touch 2-6 follow-ups running (deals die after the call!).'}\n\n` +
+      `3. 💬 *FB Groups (60m MAX Cap — Day ${dayNum})*:\n` +
       `• ${spec.commentTarget}\n` +
       `• ${spec.postDirective}\n\n` +
-      `3. 📞 *Asset Build (Day ${dayNum})*:\n` +
-      `• ${spec.assetMilestone}\n\n` +
-      `Tap \`/fb\` for exact Day ${dayNum} post copy or \`/study\` for HVAC numbers to dial.`
+      `Tap \`/prep\` before dialing or \`/fb\` for Day ${dayNum} details.`
     );
   }
 

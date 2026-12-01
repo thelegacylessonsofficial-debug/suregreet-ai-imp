@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { getColdCallProgress } from './coldCallingService.js';
 
 export const IST_ZONE = 'Asia/Kolkata';
 export const EST_ZONE = 'America/New_York';
@@ -144,10 +145,11 @@ export const SCHEDULED_POSTS = {
 export const REMINDER_SLOTS = [
   { id: 'morning_briefing', hour: 7, minute: 30, days: 'daily', label: '07:30 AM IST' },
   { id: 'weekend_study_calls', hour: 8, minute: 30, days: 'weekend', label: '08:30 AM IST (US Fri/Sat Night)' },
-  { id: 'block1_scan_post_call', hour: 17, minute: 0, days: 'daily', label: '05:00 PM IST (06:30 AM EST)' },
-  { id: 'block2_comments_and_email', hour: 19, minute: 0, days: 'daily', label: '07:00 PM IST (08:30 AM EST)' },
-  { id: 'block3_dms_and_demo', hour: 21, minute: 30, days: 'daily', label: '09:30 PM IST (11:00 AM EST)' },
-  { id: 'eod_lockin', hour: 23, minute: 0, days: 'daily', label: '11:00 PM IST (12:30 PM EST)' },
+  { id: 'block1_scan_post_call', hour: 17, minute: 30, days: 'daily', label: '05:30 PM IST (FB Block 1 + Pre-Flight Prep)' },
+  { id: 'golden_dial_block1', hour: 18, minute: 30, days: 'daily', label: '06:30 PM IST (US Golden Hour Dial Block #1)' },
+  { id: 'golden_dial_block2', hour: 20, minute: 15, days: 'daily', label: '08:15 PM IST (Texas/West Golden Dial Block #2 + Email Gate)' },
+  { id: 'block3_dms_and_demo', hour: 21, minute: 30, days: 'daily', label: '09:30 PM IST (FB DMs + 60m Cap Stop)' },
+  { id: 'eod_lockin', hour: 23, minute: 0, days: 'daily', label: '11:00 PM IST (EOD Audit + Recording Review)' },
 ];
 
 /**
@@ -254,23 +256,28 @@ export function formatSlotReminder(slotId, nowIST = DateTime.now().setZone(IST_Z
   const totalLeads = stats.totalLeads ?? 0;
   const hvacWithPhone = stats.hvacWithPhone ?? 0;
   const emailsSent = stats.emailsSent ?? 0;
+  const callProg = getColdCallProgress(dt);
+  const studyTargets = Array.isArray(stats.hvacCallTargets) ? stats.hvacCallTargets : [];
+  const nextFivePhones = studyTargets.length > 0
+    ? studyTargets.slice(0, 5).map((t, i) => `${i + 1}. ${t.clinicName} (${t.city}) -> \`${t.phone}\``).join('\n')
+    : 'Open `/outreach/prospects?key=suregreet2026!` for phone list.';
   const studyPreviewNote = hvacWithPhone > 0
-    ? `(${hvacWithPhone} HVAC numbers already waiting in Supabase — tap /study for 5 numbers!)`
+    ? `(${hvacWithPhone} HVAC numbers already waiting in Supabase — tap /study or /call)`
     : '(Pull numbers from Google Maps across 4-5 US time zones)';
 
   switch (slotId) {
     case 'morning_briefing':
       return (
-        `🧭 *HVAC PLAYBOOK DAY ${dayNum}/30 — MORNING BRIEFING*\n` +
+        `🧭 *MORNING BRIEFING — COLD CALL DAY ${callProg.dayOf120}/120 | FB DAY ${dayNum}/30*\n` +
         `🕒 ${dt.toFormat('ccc, LLL dd • hh:mm a')} IST (${est.toFormat('hh:mm a')} EST)\n` +
-        `📌 *Phase*: ${spec.phase}\n\n` +
-        `🎯 *TODAY'S 3 EXECUTION TARGETS:*\n` +
-        `1. 💬 *FB Comments (60m max later)*: ${spec.commentTarget}\n` +
-        `2. 🛠️ *Asset Build*: ${spec.assetMilestone}\n` +
-        `3. 💰 *Direct RGA (No Waiting 30 Days)*: ${emailsSent === 0 && totalLeads > 0 ? `WARNING: ${totalLeads} leads in Supabase have 0 emails sent! Fix dispatch at 7 PM IST.` : spec.directRga}\n\n` +
+        `💰 *Milestone*: ${callProg.nextMilestone.label}\n\n` +
+        `🎯 *TODAY'S 3 NON-NEGOTIABLES:*\n` +
+        `1. 📞 *Cold Calling (Golden Hours 6:30-10:15 PM IST)*: *20 dials* -> same screenplay, slow peer pitch, soft ask.\n` +
+        `2. 💬 *FB Community (${spec.phase})*: ${spec.commentTarget} (60m MAX cap!).\n` +
+        `3. 🛠️ *Asset / Direct Pipeline*: ${emailsSent === 0 && totalLeads > 0 ? `WARNING: ${totalLeads} leads in Supabase have 0 emails sent! Activate at 8:15 PM IST.` : spec.assetMilestone}\n\n` +
         (isWeekend
           ? `🔥 *WEEKEND STUDY BONUS*: It is Friday/Saturday night in the US right now! Place 5-10 After-Hours Call Study calls BEFORE 10 AM IST.`
-          : `📚 School/deep focus block now. Do NOT touch Facebook groups until *5:00 PM IST*. Tap /fb anytime.`)
+          : `📚 School focus block now. Tap \`/prep\` or \`/fb\` at 5:30 PM IST.`)
       );
 
     case 'weekend_study_calls':
@@ -287,58 +294,62 @@ export function formatSlotReminder(slotId, nowIST = DateTime.now().setZone(IST_Z
 
     case 'block1_scan_post_call':
       return (
-        `⚡ *5:00 PM IST SPRINT — FB BLOCK 1 + EARLY AM STUDY CALLS*\n` +
+        `⚡ *5:30 PM IST — FB BLOCK 1 (30m) -> THEN PRE-FLIGHT PREP (6:15 PM)*\n` +
         `🇺🇸 US Time: ${est.toFormat('hh:mm a')} EST (Owners up before dispatch!)\n\n` +
-        `*25-MIN ACTION CHECKLIST (Day ${dayNum}/30):*\n` +
-        `1. 🔍 *10m Scan*: Open Tier 1 HVAC groups. Pick posts *<2 hrs old* with *0-10 comments* (no-heat chaos, CSR pain, ServiceTitan/HCP).\n` +
-        `2. ✍️ *10m Comment (A.A.A.)*: Write *5-7 comments* (25-60 words, numbers > adjectives, end with 1 question). ZERO links.\n` +
-        `3. 📣 *Post Status*: ${spec.postDirective}\n` +
-        `4. 📞 *5-Min Bonus*: Call 3-5 HVAC lines pre-7:30 AM EST for your 40-Call Study ${studyPreviewNote}.\n\n` +
-        `Need comment help? Tap \`/aaa\` on Telegram.`
+        `*PART A: FB COMMUNITY (30 Mins MAX — Day ${dayNum}/30):*\n` +
+        `1. 🔍 *10m Scan*: Tier 1 HVAC groups — posts *<2 hrs old* with *0-10 comments*.\n` +
+        `2. ✍️ *15m Comment (A.A.A.)*: Write *5-7 comments* (25-60 words, numbers > adjectives, 1 question, ZERO links).\n` +
+        `3. 📣 *Post Status*: ${spec.postDirective}\n\n` +
+        `*PART B: AT 6:15 PM IST -> CLOSE FB & DO \`/prep\` (10 Mins):*\n` +
+        `• Breathwork + read \`/script\` aloud 3x at 135 WPM before Golden Hour #1 starts at 6:30 PM IST!`
       );
 
+    case 'golden_dial_block1':
+      return (
+        `🔥 *6:30 PM IST — GOLDEN HOUR DIAL BLOCK #1 (Target: 10-12 Dials)*\n` +
+        `🇺🇸 US Time: ${est.toFormat('hh:mm a')} EST (East Coast & early Texas BEFORE gatekeepers!)\n\n` +
+        `*PRE-CALL CHECK*: Peer tone (slow, downward pitch) | Same screenplay | Soft ask ("8:30 AM or late afternoon?"). ZERO pitch-slapping!\n\n` +
+        `📞 *TOP 5 NUMBERS TO DIAL RIGHT NOW:*\n${nextFivePhones}\n\n` +
+        `Tap \`/script\` for word-for-word PBO or \`/obj\` if you hit an objection.`
+      );
+
+    case 'golden_dial_block2':
     case 'block2_comments_and_email':
       return (
-        `🚀 *7:00 PM IST — FB BLOCK 2 + COLD OUTREACH GATE*\n` +
-        `🇺🇸 US Time: ${est.toFormat('hh:mm a')} EST (US outreach window opens at 9:00 AM EST!)\n\n` +
-        `*1. FB Community Block (20 Mins):*\n` +
-        `• Reply to every comment on your posts within 1 hr.\n` +
-        `• Finish remaining *5-8 A.A.A. comments* (hit 10-15 total today).\n` +
-        `• Watch DM triggers: anyone sharing numbers or asking "how?" -> tap \`/dm\`.\n\n` +
-        `*2. REALITY ALARM (Zero-Excuse Revenue Check):*\n` +
-        `• Supabase Queue: *${totalLeads} leads* | Emails Sent: *${emailsSent}*\n` +
+        `🔥 *8:15 PM IST — GOLDEN HOUR DIAL BLOCK #2 + EMAIL DISPATCH GATE*\n` +
+        `🇺🇸 US Time: ${est.toFormat('hh:mm a')} EST / ${dt.setZone('America/Chicago').toFormat('hh:mm a')} CST (Texas & Midwest Peak!)\n\n` +
+        `1. 📞 *Remaining 8-10 Dials (Hit 20 Total Today!)*: Start before ready. Every "no" pays toward $5,000. Do NOT skip Touch 2-6 follow-ups!\n` +
+        `2. 📧 *Same-Day Email Gate (Supabase: ${totalLeads} leads | Sent: ${emailsSent})*:\n` +
         (emailsSent === 0
-          ? `🚨 *0 emails sent!* Activate 10-15 HVAC prospects in \`/outreach/prospects?key=suregreet2026!\` before 7:30 PM IST so tomorrow isn't another $0 day!`
-          : `✅ Keep active outreach running alongside FB warm-up!`)
+          ? `🚨 *0 emails sent!* Activate 10 HVAC leads in \`/outreach/prospects?key=suregreet2026!\` + send Touch 1 notes to everyone you called tonight.`
+          : `✅ Keep active outreach synced with every call conversation you had today.`)
       );
 
     case 'block3_dms_and_demo':
       return (
-        `💬 *9:30 PM IST — INBOUND DMs + ASSET #3 DEMO LINE CHECK*\n` +
+        `💬 *9:30 PM IST — FB DMs & REPLIES (20m MAX) + ASSET #3 CHECK*\n` +
         `🇺🇸 US Time: ${est.toFormat('hh:mm a')} EST\n\n` +
-        `1. 📩 *10m DM Check*: Answer any inbound FB DMs *within minutes* (ask daily call volume & scheduling software BEFORE quoting price — tap \`/dm\`).\n` +
-        `2. 📊 *Tracking Sheet*: Log stage updates in \`leads/fb_groups_and_study_tracker.md\`.\n` +
-        `3. 🎙️ *Asset Check (Day ${dayNum})*: ${spec.assetMilestone}\n\n` +
-        `🛑 *60-MIN CAP ENFORCED*: Close Facebook Groups after this block!`
+        `1. 📩 *FB Sweep*: Reply to post comments & answer any inbound FB DMs *within minutes* (tap \`/dm\` — qualify calls/software before pricing!).\n` +
+        `2. 🎙️ *Asset Check (Day ${dayNum})*: ${spec.assetMilestone}\n\n` +
+        `🛑 *STRICT 60-MIN FB CAP*: Close Facebook Groups after 20 minutes.\n` +
+        `🎧 *10:15 PM AUDIT*: Listen to 1 call recording tonight and score 4 checkboxes (\`/obj\`).`
       );
 
     case 'eod_lockin':
     default:
       return (
-        `🌙 *11:00 PM IST — EOD ACCOUNTABILITY AUDIT (Day ${dayNum}/30)*\n\n` +
-        `Reply right now with your 4 exact numbers (No estimates, raw facts):\n` +
-        `1. 💬 FB A.A.A. Comments Written: \`_/15\`\n` +
-        `2. 📞 40-Call Study Total Done: \`_/40\`\n` +
-        `3. 📩 Inbound DMs / Replies Started: \`_\`\n` +
-        `4. 📧 Direct HVAC Calls/Emails Sent: \`_\` (CRM Dispatches: ${emailsSent})\n\n` +
+        `🌙 *11:00 PM IST — EOD DISCIPLINE AUDIT (Call Day ${callProg.dayOf120}/120 | FB Day ${dayNum}/30)*\n\n` +
+        `Reply right now with your exact raw scoreboard numbers:\n` +
+        `1. 📞 Cold Dials Placed: \`_/20\`\n` +
+        `2. 🗣️ Real Conversations / Meetings Booked: \`_ / _\`\n` +
+        `3. 🔁 Touch 2-6 Follow-Ups Sent: \`_\` (CRM Dispatches: ${emailsSent})\n` +
+        `4. 💬 FB A.A.A. Comments Written: \`_/15\`\n` +
+        `5. 🎧 1 Call Recording Audited? (\`Y/N\` — slow pitch & PBO checked)\n\n` +
         (isSunday
-          ? `📋 *SUNDAY WEEKLY REVIEW (Mandatory 5 Questions):*\n` +
-            `• Which posts got 15+ comments?\n` +
-            `• Which groups produced DMs (Promote -> Tier 1)?\n` +
-            `• Which groups got zero action in 3 weeks (Drop -> Tier 3)?\n` +
-            `• Top 3 owner objections (turn each into a post!)?\n` +
-            `• Any removed post or admin warning? Review rule now.`
-          : `Zero fake work tomorrow. Lock in your numbers and sleep.`)
+          ? `📋 *SUNDAY FUNNEL & FB REVIEW (Nobody Is Coming to Rescue Us):*\n` +
+            `• Compare Weekly Dials (\`/100\`), Conversations (\`1 in 8?\`), Meetings (\`1 in 10?\`), Dollars toward Dec 31 ($500). Behind plan -> raise inputs Monday.\n` +
+            `• FB Review: Posts w/ 15+ comments? Groups yielding DMs (Tier 1) vs dead (Tier 3)? Top 3 objections? Any admin warnings?`
+          : `Deals die after the call, not on it. Lock your numbers and sleep.`)
       );
   }
 }
