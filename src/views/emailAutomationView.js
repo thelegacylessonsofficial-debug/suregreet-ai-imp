@@ -7,6 +7,7 @@
  */
 
 import { renderSaasShell, getSvgIcon } from './saasLayout.js';
+import { computeInboxSendStats } from '../services/outreachService.js';
 import {
   enrichProspectsForView,
   escapeHtml,
@@ -44,7 +45,7 @@ function renderStepCellHtml(p, stepNum) {
         <p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[170px]" title="${escapeHtml(st.subject)}">
           ${escapeHtml(st.subject || '')}
         </p>
-        <p class="text-[10px] font-mono ${isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]'} truncate max-w-[170px]" title="${escapeHtml(timelineText)}">
+        <p class="text-[10px] font-mono ${isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]'} truncate max-w-[195px]" title="${escapeHtml(timelineText + (st.sentFrom ? ` (${st.sentFrom})` : ''))}">
           ${escapeHtml(timelineText)}
         </p>
       </div>
@@ -75,6 +76,16 @@ export function renderEmailAutomationHtml({
     replied: enrichedList.filter((p) => p.status === 'replied').length,
     meeting_booked: enrichedList.filter((p) => p.status === 'meeting_booked').length,
   };
+
+  const inboxStats = computeInboxSendStats(enrichedList, mailerState.activeInboxes || []);
+  const inboxBalanceHtml = inboxStats.length
+    ? inboxStats
+        .map(
+          (b) =>
+            `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-primary)]"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>${escapeHtml(b.email)}: <strong class="text-cyan-300">${b.totalSent}</strong> total (${b.todaySent} today)</span>`
+        )
+        .join('')
+    : `<span class="text-[10px] font-mono text-[var(--text-muted)]">No sending inbox configured</span>`;
 
   const bodyContent = `
     <div class="space-y-5">
@@ -132,6 +143,10 @@ export function renderEmailAutomationHtml({
             <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
               Every prospect with their personalized Name, Email, and Steps 1–4. Click any step to edit copy or 1-click Verify.
             </p>
+            <div class="flex items-center gap-1.5 flex-wrap mt-2">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-0.5">Inbox Split:</span>
+              ${inboxBalanceHtml}
+            </div>
           </div>
         </div>
 

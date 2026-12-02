@@ -15,7 +15,9 @@ import { formatSalutation } from '../src/templates/outreachTemplates.js';
 
 import {
   calculateNextDueAt,
+  computeInboxSendStats,
   renderStepContent,
+  selectBalancedFromForStep,
   sendOutreachStep,
   updateProspectContact,
   updateProspectStage,
@@ -419,19 +421,24 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
       approveAllUnsentStages(id, steps, { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect }),
     regenerateStagesForProspect: (id, opts) =>
       regenerateStagesForProspect(id, opts, { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect }),
-    sendOutreachStep: (opts) =>
-      sendOutreachStep({
-        ...opts,
-        prospectOverride: store.rows.get(String(opts.prospectId)),
-        sendEmailFn: async (p) => {
-          sent.push(p);
-          return { success: true, messageId: p.messageId, from: 'Archit <archit@suregreet.com>', provider: 'test' };
-        },
-        updateProspectFn: store.updateProspect,
-        sendTelegramFn: async () => ({ ok: true }),
+      sendOutreachStep: (opts) =>
+        sendOutreachStep({
+          ...opts,
+          prospectOverride: store.rows.get(String(opts.prospectId)),
+          sendEmailFn: async (p) => {
+            sent.push(p);
+            return { success: true, messageId: p.messageId, from: '"Archit — SureGreet" <archit@suregreet.com>', provider: 'test' };
+          },
+          updateProspectFn: store.updateProspect,
+          sendTelegramFn: async () => ({ ok: true }),
+        }),
+      getMailerStatus: () => ({
+        provider: 'Hostinger Mail API (Port 443)',
+        port443Ready: true,
+        currentSender: '"Archit — SureGreet" <archit@suregreet.com>',
+        activeInboxes: ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>'],
       }),
-    getMailerStatus: () => ({ provider: 'hostinger', port443Ready: true, currentSender: 'Archit <archit@suregreet.com>', activeInboxes: ['archit@suregreet.com'] }),
-  });
+    });
 
   const app = express();
   app.use(express.json());
@@ -502,6 +509,9 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
     assert.match(autoHtml, /Verify All 4 ✓/);
     assert.match(autoHtml, /wsStageDelayInput/);
     assert.match(autoHtml, /Sent /);
+    assert.match(autoHtml, /via archit@/);
+    assert.match(autoHtml, /Inbox Split:/);
+    assert.match(autoHtml, /\/suregreet-bimi-logo\.svg/);
     assert.match(autoHtml, /Next:/);
     assert.match(autoHtml, /href="\/outreach\/automation"/);
     const autoScripts = [...autoHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)].filter((m) => !/\bsrc=/i.test(m[0]));
@@ -517,4 +527,60 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('inbox load balancing picks least-used mailbox for Step 1 and pins Steps 2-4 to Step 1 sender', () => {
+  const inboxes = ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>'];
+  const nowIso = new Date().toISOString();
+  const prospects = [
+    {
+      id: 'p-1',
+      qual_breakdown: {
+        email_stages: {
+          1: { status: 'sent', sentFrom: '"Archit — SureGreet" <archit@suregreet.com>', sentAt: nowIso },
+        },
+      },
+    },
+    {
+      id: 'p-2',
+      qual_breakdown: {
+        email_stages: {
+          1: { status: 'sent', sentFrom: '"Archit — SureGreet" <value@suregreet.com>', sentAt: nowIso },
+        },
+      },
+    },
+  ];
+
+  // Add one extra archit@ send -> value@ must be selected next for Step 1!
+  prospects.push({
+    id: 'p-3',
+    qual_breakdown: {
+      email_stages: {
+        1: { status: 'sent', sentFrom: '"Archit — SureGreet" <archit@suregreet.com>', sentAt: nowIso },
+      },
+    },
+  });
+
+  const stats = computeInboxSendStats(prospects, inboxes);
+  assert.equal(stats[0].email, 'archit@suregreet.com');
+  assert.equal(stats[0].totalSent, 2);
+  assert.equal(stats[1].email, 'value@suregreet.com');
+  assert.equal(stats[1].totalSent, 1);
+
+  const nextStep1From = selectBalancedFromForStep({
+    step: 1,
+    stages: {},
+    prospects,
+    configuredInboxes: inboxes,
+  });
+  assert.equal(nextStep1From, '"Archit — SureGreet" <value@suregreet.com>');
+
+  // Follow-up Step 2 for p-1 must pin to archit@suregreet.com (even though value@ has fewer sends!)
+  const pinnedStep2From = selectBalancedFromForStep({
+    step: 2,
+    stages: prospects[0].qual_breakdown.email_stages,
+    prospects,
+    configuredInboxes: inboxes,
+  });
+  assert.equal(pinnedStep2From, '"Archit — SureGreet" <archit@suregreet.com>');
 });

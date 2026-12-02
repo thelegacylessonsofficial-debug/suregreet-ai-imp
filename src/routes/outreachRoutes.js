@@ -431,7 +431,7 @@ export function createOutreachRouter(overrides = {}) {
         : await deps.verifyMailerConnection();
       const statusObj = diagnostics?.status || deps.getMailerStatus();
       const resolvedSender = diagnostics?.resolvedSender || {
-        displayName: statusObj?.fromDisplayName || 'SureGreet AI',
+        displayName: statusObj?.fromDisplayName || 'Archit — SureGreet',
         sendingEmail: statusObj?.sendingEmail || null,
         sendingEmails: statusObj?.sendingEmails || [],
         formattedFrom: statusObj?.formattedFrom || statusObj?.currentSender || null,

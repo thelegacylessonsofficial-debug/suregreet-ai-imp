@@ -62,7 +62,7 @@ function withIsolatedMailerEnv(overrides, fn) {
     });
 }
 
-test('sender display name defaults strictly to "SureGreet AI" and ignores stale personal fallbacks', async () => {
+test('sender display name defaults strictly to "Archit — SureGreet" and ignores stale personal fallbacks', async () => {
   await withIsolatedMailerEnv(
     {
       EMAIL_SENDER_NAME: 'Archit Deshmukh',
@@ -75,20 +75,20 @@ test('sender display name defaults strictly to "SureGreet AI" and ignores stale 
       ]),
     },
     () => {
-      assert.equal(getSenderDisplayName(), 'SureGreet AI');
+      assert.equal(getSenderDisplayName(), 'Archit — SureGreet');
       const accounts = getHostingerMailAccounts();
       assert.equal(accounts.length, 2);
-      assert.equal(accounts[0].displayName, 'SureGreet AI');
-      assert.equal(accounts[1].displayName, 'SureGreet AI');
+      assert.equal(accounts[0].displayName, 'Archit — SureGreet');
+      assert.equal(accounts[1].displayName, 'Archit — SureGreet');
 
       const inboxes = getSenderInboxes();
-      assert.deepEqual(inboxes, ['"SureGreet AI" <archit@suregreet.com>', '"SureGreet AI" <value@suregreet.com>']);
+      assert.deepEqual(inboxes, ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>']);
 
       const status = getMailerStatus();
-      assert.equal(status.fromDisplayName, 'SureGreet AI');
+      assert.equal(status.fromDisplayName, 'Archit — SureGreet');
       assert.equal(status.activeTransport, 'hostinger');
-      assert.deepEqual(status.fromObject, { name: 'SureGreet AI', address: status.sendingEmail });
-      assert.equal(toNodemailerAddress('Archit Deshmukh <archit@suregreet.com>').name, 'SureGreet AI');
+      assert.deepEqual(status.fromObject, { name: 'Archit — SureGreet', address: status.sendingEmail });
+      assert.equal(toNodemailerAddress('Archit Deshmukh <archit@suregreet.com>').name, 'Archit — SureGreet');
       assert.equal(toNodemailerAddress('Archit Deshmukh <archit@suregreet.com>').address, 'archit@suregreet.com');
       assert.equal(resolveReplyToAddress('"Archit Deshmukh" <archit@suregreet.com>'), 'archit@suregreet.com');
     }
@@ -108,32 +108,41 @@ test('sender display name honors explicit MAIL_FROM_NAME env var override', asyn
   );
 });
 
-test('sendEmail builds "SureGreet AI" sender across Hostinger, Resend, Gmail Bridge, Brevo, and SMTP', async () => {
-  // 1. Hostinger Mail API
+test('sendEmail builds "Archit — SureGreet" sender across Hostinger, Resend, Gmail Bridge, Brevo, and SMTP', async () => {
+  // 1. Hostinger Mail API (both archit@ and value@ rotate with "Archit — SureGreet", zero personal fallback)
   await withIsolatedMailerEnv(
     {
       HOSTINGER_MAIL_ACCOUNTS: JSON.stringify([
         { email: 'archit@suregreet.com', mailboxId: 'AC1', displayName: 'Archit Deshmukh', token: 'tok-1' },
+        { email: 'value@suregreet.com', mailboxId: 'AC2', displayName: 'Archit Deshmukh', token: 'tok-2' },
       ]),
     },
     async () => {
       const captured = [];
-      const res = await sendEmail({
-        to: 'prospect@example.com',
-        subject: 'Quick note',
-        text: 'Hello',
-        _testDeps: {
-          fetchFn: async (url, init) => {
-            captured.push({ url, body: JSON.parse(init.body) });
-            return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'h-123' }) };
-          },
-        },
+      const mockFetch = async (url, init) => {
+        captured.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ id: `h-${captured.length}` }) };
+      };
+      const r1 = await sendEmail({ to: 'a@example.com', subject: 'Note 1', text: 'Hello', _testDeps: { fetchFn: mockFetch } });
+      const r2 = await sendEmail({ to: 'b@example.com', subject: 'Note 2', text: 'Hello', _testDeps: { fetchFn: mockFetch } });
+      const seenEmails = [r1.from, r2.from].sort();
+      assert.deepEqual(seenEmails, ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>']);
+      assert.equal(captured[0].body.displayName, 'Archit — SureGreet');
+      assert.equal(captured[1].body.displayName, 'Archit — SureGreet');
+
+      // Explicit `from` routes to the exact requested mailbox (e.g. thread pinning to value@suregreet.com)
+      const rPinned = await sendEmail({
+        to: 'c@example.com',
+        subject: 'Re: Note 2',
+        text: 'Follow-up',
+        from: '"Archit — SureGreet" <value@suregreet.com>',
+        _testDeps: { fetchFn: mockFetch },
       });
-      assert.equal(res.success, true);
-      assert.equal(res.provider, 'hostinger_mail_api');
-      assert.equal(res.from, '"SureGreet AI" <archit@suregreet.com>');
-      assert.deepEqual(res.fromObject, { name: 'SureGreet AI', address: 'archit@suregreet.com' });
-      assert.equal(captured[0].body.displayName, 'SureGreet AI');
+      assert.equal(rPinned.success, true);
+      assert.equal(rPinned.provider, 'hostinger_mail_api');
+      assert.equal(rPinned.from, '"Archit — SureGreet" <value@suregreet.com>');
+      assert.match(captured[2].url, /\/mailboxes\/AC2\/send$/);
+      assert.equal(captured[2].body.displayName, 'Archit — SureGreet');
     }
   );
 
@@ -159,7 +168,7 @@ test('sendEmail builds "SureGreet AI" sender across Hostinger, Resend, Gmail Bri
       });
       assert.equal(res.success, true);
       assert.equal(res.provider, 'resend');
-      assert.equal(captured[0].body.from, '"SureGreet AI" <outreach@suregreet.com>');
+      assert.equal(captured[0].body.from, '"Archit — SureGreet" <outreach@suregreet.com>');
       assert.equal(captured[0].body.reply_to, 'archit@suregreet.com');
     }
   );
@@ -185,9 +194,9 @@ test('sendEmail builds "SureGreet AI" sender across Hostinger, Resend, Gmail Bri
       });
       assert.equal(res.success, true);
       assert.equal(res.provider, 'gmail_bridge');
-      assert.equal(captured[0].body.name, 'SureGreet AI');
+      assert.equal(captured[0].body.name, 'Archit — SureGreet');
       assert.equal(captured[0].body.replyTo, 'archit@suregreet.com');
-      assert.equal(res.from, '"SureGreet AI" <archit@suregreet.com>');
+      assert.equal(res.from, '"Archit — SureGreet" <archit@suregreet.com>');
     }
   );
 
@@ -212,7 +221,7 @@ test('sendEmail builds "SureGreet AI" sender across Hostinger, Resend, Gmail Bri
       });
       assert.equal(res.success, true);
       assert.equal(res.provider, 'brevo');
-      assert.deepEqual(captured[0].body.sender, { name: 'SureGreet AI', email: 'value@suregreet.com' });
+      assert.deepEqual(captured[0].body.sender, { name: 'Archit — SureGreet', email: 'value@suregreet.com' });
       assert.deepEqual(captured[0].body.replyTo, { email: 'value@suregreet.com' });
     }
   );
@@ -239,7 +248,7 @@ test('sendEmail builds "SureGreet AI" sender across Hostinger, Resend, Gmail Bri
       });
       assert.equal(res.success, true);
       assert.equal(res.provider, 'smtp');
-      assert.deepEqual(sentMailOptions[0].from, { name: 'SureGreet AI', address: 'archit@suregreet.com' });
+      assert.deepEqual(sentMailOptions[0].from, { name: 'Archit — SureGreet', address: 'archit@suregreet.com' });
       assert.equal(sentMailOptions[0].replyTo, 'archit@suregreet.com');
     }
   );
@@ -329,7 +338,7 @@ test('inspectDomainDns & /outreach/mailer/verify return resolvedSender + DNS aut
         const raw = await res.text();
         assert.equal(raw.includes('SUPER_SECRET_TOKEN_XYZ'), false, 'must never expose mailbox token');
         const json = JSON.parse(raw);
-        assert.equal(json.resolvedSender.displayName, 'SureGreet AI');
+        assert.equal(json.resolvedSender.displayName, 'Archit — SureGreet');
         assert.equal(json.resolvedSender.sendingEmail, 'archit@suregreet.com');
         assert.equal(json.resolvedSender.activeTransport, 'hostinger');
         assert.equal(json.dnsAuth.allCoreAuthPresent, true);
@@ -352,8 +361,11 @@ test('public/suregreet-bimi-logo.svg satisfies SVG Tiny PS BIMI requirements and
   assert.match(svg, /height="512"/);
   assert.match(svg, /viewBox="0 0 512 512"/);
   assert.match(svg, /<title>SureGreet AI<\/title>/);
-  assert.match(svg, /<rect x="0" y="0" width="512" height="512" fill="#0B192C"\/>/);
+  assert.match(svg, /<rect x="0" y="0" width="512" height="512" fill="#0B1528"\/>/);
+  assert.match(svg, /fill="#FFFFFF"/);
+  assert.match(svg, /fill="#10B981"/);
   assert.equal(/<(script|animate|animateTransform|animateMotion|set|style|foreignObject|image|text)\b/i.test(svg), false);
+  assert.equal(/\btransform=/i.test(svg), false);
   const svgWithoutXmlns = svg.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '');
   assert.equal(/https?:\/\/|xlink:href|\bhref=/i.test(svgWithoutXmlns), false);
 

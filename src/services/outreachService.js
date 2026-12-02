@@ -1,6 +1,12 @@
 import { DateTime } from 'luxon';
 import { config } from '../config.js';
-import { sendEmail } from './mailer.js';
+import {
+  extractEmailAddress,
+  formatQuotedFrom,
+  getSenderDisplayName,
+  getSenderInboxes,
+  sendEmail,
+} from './mailer.js';
 import { sendTelegram } from './telegram.js';
 import {
   STAGE_NUMBERS,
@@ -363,6 +369,107 @@ export function renderStepContent(stepNumber, prospect) {
 }
 
 /**
+ * Compute per-mailbox dispatch counts (today in EST + all-time) from persisted stage history
+ * so inbox balancing survives server restarts cleanly and is visible in the CRM matrix.
+ */
+export function computeInboxSendStats(prospects = [], configuredInboxes = getSenderInboxes()) {
+  const brandName = getSenderDisplayName();
+  const todayEst = DateTime.now().setZone(config.timezone).toISODate();
+  const mailboxMap = new Map();
+
+  configuredInboxes.forEach((entry, idx) => {
+    const email = extractEmailAddress(entry).toLowerCase();
+    if (!email || mailboxMap.has(email)) return;
+    mailboxMap.set(email, {
+      email,
+      formattedFrom: formatQuotedFrom(brandName, email),
+      totalSent: 0,
+      todaySent: 0,
+      lastSentAt: null,
+      orderIndex: idx,
+    });
+  });
+
+  for (const p of Array.isArray(prospects) ? prospects : []) {
+    const stages = p?.qual_breakdown?.email_stages || p?.stages || {};
+    for (const stepNum of STAGE_NUMBERS) {
+      const st = stages[String(stepNum)];
+      if (!st || st.status !== 'sent' || !st.sentFrom) continue;
+      const email = extractEmailAddress(st.sentFrom).toLowerCase();
+      if (!email) continue;
+
+      if (!mailboxMap.has(email)) {
+        mailboxMap.set(email, {
+          email,
+          formattedFrom: formatQuotedFrom(brandName, email),
+          totalSent: 0,
+          todaySent: 0,
+          lastSentAt: null,
+          orderIndex: mailboxMap.size,
+        });
+      }
+      const bucket = mailboxMap.get(email);
+      bucket.totalSent += 1;
+      const sentIso = st.sentAt || p.last_sent_at;
+      if (sentIso) {
+        if (!bucket.lastSentAt || new Date(sentIso) > new Date(bucket.lastSentAt)) {
+          bucket.lastSentAt = sentIso;
+        }
+        const sentEstDay = DateTime.fromISO(sentIso).setZone(config.timezone).toISODate();
+        if (sentEstDay === todayEst) {
+          bucket.todaySent += 1;
+        }
+      }
+    }
+  }
+
+  return [...mailboxMap.values()].sort((a, b) => a.orderIndex - b.orderIndex);
+}
+
+/**
+ * Selects the optimal sending inbox:
+ * - Follow-ups (Steps 2-4): pinned to the same mailbox that sent Step 1 for clean MIME threading.
+ * - Initial outreach (Step 1): selects the configured inbox with the lowest todaySent (then totalSent)
+ *   to guarantee balanced 50/50 rotation across Render restarts.
+ */
+export function selectBalancedFromForStep({
+  step,
+  stages = {},
+  prospects = null,
+  configuredInboxes = getSenderInboxes(),
+} = {}) {
+  const brandName = getSenderDisplayName();
+  const configuredEmails = configuredInboxes
+    .map((entry) => extractEmailAddress(entry).toLowerCase())
+    .filter(Boolean);
+
+  if (Number(step) > 1) {
+    for (let s = Number(step) - 1; s >= 1; s--) {
+      const prior = stages[String(s)];
+      if (prior?.status === 'sent' && prior?.sentFrom) {
+        const priorEmail = extractEmailAddress(prior.sentFrom).toLowerCase();
+        if (priorEmail && (configuredEmails.length === 0 || configuredEmails.includes(priorEmail))) {
+          return formatQuotedFrom(brandName, priorEmail);
+        }
+      }
+    }
+  }
+
+  if (configuredEmails.length > 1 && Array.isArray(prospects)) {
+    const stats = computeInboxSendStats(prospects, configuredInboxes);
+    const activeOnly = stats.filter((s) => configuredEmails.includes(s.email));
+    if (activeOnly.length > 0) {
+      activeOnly.sort(
+        (a, b) => a.todaySent - b.todaySent || a.totalSent - b.totalSent || a.orderIndex - b.orderIndex
+      );
+      return activeOnly[0].formattedFrom;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Dispatch an outreach email step with RFC 2822 / 5322 MIME threading.
  * Enforces strict human-in-the-loop approval per stage (`stage.status === 'approved'`).
  */
@@ -370,10 +477,12 @@ export async function sendOutreachStep({
   prospectId,
   stepNumber,
   prospectOverride = null,
+  getProspectsFn = prospectOverride ? null : getProspects,
   sendEmailFn = sendEmail,
   updateProspectFn = updateProspect,
   sendTelegramFn = sendTelegram,
   notifyTelegram = true,
+  fromOverride = null,
 } = {}) {
   const prospect = prospectOverride || (await getProspectById(prospectId));
   if (!prospect) {
@@ -435,7 +544,26 @@ export async function sendOutreachStep({
     references = initialId === inReplyTo ? initialId : `${initialId} ${inReplyTo}`;
   }
 
-  console.log(`[Outreach MIME] Dispatching Stage ${step} to ${prospect.email}`);
+  const configuredInboxes = getSenderInboxes();
+  let allProspectsForBalance = null;
+  if (!fromOverride && step === 1 && configuredInboxes.length > 1 && typeof getProspectsFn === 'function') {
+    try {
+      allProspectsForBalance = await getProspectsFn({});
+    } catch (balErr) {
+      console.warn('[Outreach] Inbox balance lookup skipped:', balErr.message);
+    }
+  }
+
+  const chosenFrom =
+    fromOverride ||
+    selectBalancedFromForStep({
+      step,
+      stages,
+      prospects: allProspectsForBalance,
+      configuredInboxes,
+    });
+
+  console.log(`[Outreach MIME] Dispatching Stage ${step} to ${prospect.email}${chosenFrom ? ` via ${chosenFrom}` : ''}`);
   if (inReplyTo) {
     console.log(`[Outreach MIME Threading] In-Reply-To: ${inReplyTo} | References: ${references}`);
   }
@@ -445,6 +573,7 @@ export async function sendOutreachStep({
     subject: rendered.subject,
     text: rendered.text,
     html: rendered.html,
+    ...(chosenFrom ? { from: chosenFrom } : {}),
     messageId,
     inReplyTo,
     references,

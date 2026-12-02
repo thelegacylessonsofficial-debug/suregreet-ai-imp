@@ -27,12 +27,23 @@ export function formatEstShort(isoStr) {
   }) + ' EST';
 }
 
+export function formatShortSenderHandle(sentFrom) {
+  if (!sentFrom) return '';
+  const m = String(sentFrom).match(/<([^>]+)>/);
+  const email = (m ? m[1] : String(sentFrom)).trim();
+  if (!email.includes('@')) return '';
+  return `${email.split('@')[0]}@`;
+}
+
 export function getStepTimelineText(p, stepNum) {
   const st = p.stages?.[String(stepNum)];
   if (!st) return '';
   if (st.status === 'sent') {
     const t = formatEstShort(st.sentAt || p.last_sent_at);
-    return t ? `Sent ${t}` : 'Dispatched';
+    const via = formatShortSenderHandle(st.sentFrom);
+    if (t && via) return `Sent ${t} · via ${via}`;
+    if (t) return `Sent ${t}`;
+    return via ? `Dispatched · via ${via}` : 'Dispatched';
   }
   if (st.status === 'skipped') return 'Skipped';
   const nextDueStep = getNextPendingStep(p.stages, p.current_step || 0);
@@ -455,12 +466,23 @@ export function renderEmailWorkspaceModalsAndScripts({
         return null;
       }
 
+      function formatClientSenderHandle(sentFrom) {
+        if (!sentFrom) return '';
+        const m = String(sentFrom).match(/<([^>]+)>/);
+        const email = (m ? m[1] : String(sentFrom)).trim();
+        if (!email.includes('@')) return '';
+        return email.split('@')[0] + '@';
+      }
+
       function getClientStepTimelineText(p, num) {
         const st = p.stages && p.stages[String(num)];
         if (!st) return '';
         if (st.status === 'sent') {
           const t = formatClientEstShort(st.sentAt || p.last_sent_at);
-          return t ? ('Sent ' + t) : 'Dispatched';
+          const via = formatClientSenderHandle(st.sentFrom);
+          if (t && via) return 'Sent ' + t + ' · via ' + via;
+          if (t) return 'Sent ' + t;
+          return via ? ('Dispatched · via ' + via) : 'Dispatched';
         }
         if (st.status === 'skipped') return 'Skipped';
         const nextStep = getClientNextPendingStep(p.stages, p.current_step || 0);
@@ -667,7 +689,7 @@ export function renderEmailWorkspaceModalsAndScripts({
                 '</div>' +
               '</div>' +
               '<p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[170px]" title="' + escClient(st.subject) + '">' + escClient(st.subject || '') + '</p>' +
-              '<p class="text-[10px] font-mono ' + (isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]') + ' truncate max-w-[170px]">' + escClient(timelineText) + '</p>' +
+              '<p class="text-[10px] font-mono ' + (isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]') + ' truncate max-w-[195px]" title="' + escClient(timelineText + (st.sentFrom ? ' (' + st.sentFrom + ')' : '')) + '">' + escClient(timelineText) + '</p>' +
             '</div>';
           });
         }
@@ -1095,7 +1117,16 @@ export function renderEmailWorkspaceModalsAndScripts({
               : 'px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono bg-rose-500/15 text-rose-500 border border-rose-500/30';
             badge.textContent = data.ready ? 'READY' : 'BLOCKED';
           }
-          const lines = (data.checks || []).map((c) => '[' + c.provider + '] ' + (c.reachable ? 'PASS' : 'FAIL') + ' - ' + c.note);
+          const lines = [];
+          if (data.resolvedSender) {
+            lines.push('From Name: ' + (data.resolvedSender.displayName || 'Archit — SureGreet'));
+            lines.push('Active Mailboxes: ' + ((data.resolvedSender.sendingEmails || []).join(', ') || 'None'));
+          }
+          if (data.dnsAuth && data.dnsAuth.domain) {
+            const d = data.dnsAuth;
+            lines.push('DNS (' + d.domain + '): SPF=' + (d.spf?.present ? (d.spf.duplicateConflict ? 'DUPLICATE' : 'OK') : 'MISSING') + ' | DKIM=' + (d.dkim?.present ? 'OK' : 'MISSING') + ' | DMARC=' + (d.dmarc?.policy || 'MISSING') + ' | BIMI=' + (d.bimi?.present ? 'RECORD READY' : 'MISSING'));
+          }
+          (data.checks || []).forEach((c) => lines.push('[' + c.provider + '] ' + (c.reachable ? 'PASS' : 'FAIL') + ' - ' + c.note));
           if (!lines.length) lines.push('No email transports configured in environment variables.');
           if (box) box.textContent = lines.join('\\n');
         } catch (e) {

@@ -22,12 +22,12 @@ const HOSTINGER_AND_COMMON_DKIM_SELECTORS = [
 ];
 
 /**
- * Standardized sender display name: always defaults to 'SureGreet AI' (or MAIL_FROM_NAME / FROM_NAME)
- * so personal fallback names are never injected into outgoing headers.
+ * Standardized sender display name: defaults to 'Archit — SureGreet' (or MAIL_FROM_NAME / FROM_NAME)
+ * so raw personal fallback names are never injected into outgoing headers.
  */
 export function getSenderDisplayName() {
-  const raw = (process.env.MAIL_FROM_NAME || process.env.FROM_NAME || 'SureGreet AI').trim();
-  return raw || 'SureGreet AI';
+  const raw = (process.env.MAIL_FROM_NAME || process.env.FROM_NAME || 'Archit — SureGreet').trim();
+  return raw || 'Archit — SureGreet';
 }
 
 export function extractEmailAddress(fromInput) {
@@ -62,7 +62,7 @@ export function parseDisplayAndEmail(fromInput, fallbackName = getSenderDisplayN
 }
 
 export function formatQuotedFrom(displayName, email) {
-  const safeName = String(displayName || getSenderDisplayName()).replace(/"/g, '').trim() || 'SureGreet AI';
+  const safeName = String(displayName || getSenderDisplayName()).replace(/"/g, '').trim() || 'Archit — SureGreet';
   const cleanEmail = extractEmailAddress(email) || String(email || '').trim();
   if (!cleanEmail) return safeName;
   return `"${safeName}" <${cleanEmail}>`;
@@ -790,10 +790,13 @@ export async function sendEmail({
   if (typeof inReplyTo === 'string' && inReplyTo) customHeaders['In-Reply-To'] = inReplyTo;
   if (references) customHeaders['References'] = references;
 
-  const { selected: selectedFrom, hostingerAccount } = getNextSenderInbox();
+  const explicitEmail = extractEmailAddress(from);
+  const { selected: selectedFrom, hostingerAccount } = explicitEmail
+    ? { selected: from, hostingerAccount: null }
+    : getNextSenderInbox();
   const rawFrom = from || selectedFrom;
   const displayName = getSenderDisplayName();
-  const resolvedEmail = extractEmailAddress(rawFrom) || extractEmailAddress(selectedFrom) || config.businessEmail;
+  const resolvedEmail = explicitEmail || extractEmailAddress(selectedFrom) || config.businessEmail;
   const effectiveFrom = formatQuotedFrom(displayName, resolvedEmail);
   const errors = [];
 

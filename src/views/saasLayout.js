@@ -220,9 +220,7 @@ export function renderSaasShell({
       <!-- Brand & Agency Info -->
       <div class="h-16 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
         <a href="/outreach/prospects${keyQuery}" class="flex items-center gap-3 group">
-          <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-emerald-500 to-cyan-500 flex items-center justify-center font-extrabold text-black text-sm shadow-md shadow-emerald-500/20 group-hover:scale-105 transition">
-            SG
-          </div>
+          <img src="/suregreet-bimi-logo.svg" alt="SureGreet AI" class="w-8 h-8 rounded-xl shadow-md shadow-emerald-500/20 group-hover:scale-105 transition" />
           <div>
             <div class="font-bold text-sm tracking-tight text-[var(--text-primary)] flex items-center gap-1.5">
               <span>SureGreet AI</span>

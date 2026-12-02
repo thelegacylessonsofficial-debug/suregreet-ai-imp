@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-const resolvedSenderName = (process.env.MAIL_FROM_NAME || process.env.FROM_NAME || 'SureGreet AI').trim() || 'SureGreet AI';
+const resolvedSenderName = (process.env.MAIL_FROM_NAME || process.env.FROM_NAME || 'Archit — SureGreet').trim() || 'Archit — SureGreet';
 const defaultBusinessEmail = process.env.BUSINESS_EMAIL || process.env.HOSTINGER_MAIL_FROM || 'archit@suregreet.com';
 
 export const config = {
