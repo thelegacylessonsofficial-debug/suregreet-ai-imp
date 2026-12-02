@@ -51,8 +51,11 @@ export const LIVE_SCHEDULER_PATTERNS = [
   /(?<![a-z0-9-])calendly\.com(?![a-z0-9-])/i,
   /(?<![a-z0-9-])acuityscheduling\.com(?![a-z0-9-])/i,
   /housecallpro\.com\/book/i,
+  /book\.housecallpro\.com\/book/i,
   /clienthub\.getjobber\.com/i,
   /servicetitan\.com\/web/i,
+  /book\.servicetitan\.com/i,
+  /book\.broccoli\.com\/widget/i,
   /scheduleengine\.(?:com|net)/i,
   /schedule-now/i,
 ];
@@ -146,7 +149,7 @@ const AFFILIATE_DOMAIN_PATTERNS = [
   /hvacacrepair\.org/i,
   /brentwoodhvacrepair\./i,
   /topchoiceheatingairconditioning/i,
-  /near-?me\./i,
+  /near-?me(?:llc)?\./i,
   /\b(yelp|angi|angieslist|homeadvisor|thumbtack|networx|bark|porch|modernize|craftjack|expertise|mapquest|yellowpages|bbb)\.com$/i,
 ];
 
@@ -398,7 +401,7 @@ function detectResidentialFocus(visibleText = '', lead = {}) {
   const categoryStr = String(lead.category || '');
   const hay = `${visibleText || ''} ${lead.clinicName || ''} ${lead.treatment || ''} ${categoryStr}`;
   const isWrongGmbCategory =
-    /\b(?:heating\s+equipment\s+supplier|plumbing\s+supply\s+store|equipment\s+supplier|appliance\s+repair\s+service|home\s+inspector|property\s+maintenance|carpet\s+cleaning\s+service|building\s+materials\s+store|consultant)\b/i.test(
+    /\b(?:heating\s+equipment\s+supplier|plumbing\s+supply\s+store|bathroom\s+supply\s+store|bathroom\s+remodeler|equipment\s+supplier|appliance\s+repair\s+service|home\s+inspector|property\s+maintenance|carpet\s+cleaning\s+service|building\s+materials\s+store|handyman(?:\/handywoman\/handyperson)?|general\s+contractor|remodeler|manufacturer|tool\s+store|consultant|carmel,\s*in\s*\d{5})\b/i.test(
       categoryStr
     );
   const hasExplicitCommercialOnlyPhrase =
@@ -494,7 +497,7 @@ function detectIntakeFriction(lead, auditData, visibleText) {
   const gmbClosedHours =
     Boolean(lead.closedEveningsOrWeekends) ||
     (/(?:^|\b)Closed\b/i.test(gmbHoursStr) && /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d+\s*AM)/i.test(gmbHoursStr)) ||
-    /Closes?\s+(?:5|6)(?::00)?\s*PM/i.test(gmbHoursStr);
+    /Closes?\s+(?:4|5|6)(?::00)?\s*PM/i.test(gmbHoursStr);
   const gmbOpen24With247Site =
     /Open\s+24\s*hours/i.test(gmbHoursStr) &&
     /24\s*\/\s*7\s*(?:emergency|service|dispatch|hours)/i.test(text);

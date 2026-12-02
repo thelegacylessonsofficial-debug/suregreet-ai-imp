@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { DateTime } from 'luxon';
 import { config } from '../config.js';
 import { getDueProspects, sendOutreachStep } from '../services/outreachService.js';
+import { getNextPendingStep, getProspectStages } from '../services/stageSequenceService.js';
 import { sendAutomationAlert } from '../services/alertService.js';
 import { sendTelegram } from '../services/telegram.js';
 
@@ -66,15 +67,33 @@ export async function runOutreachQueueWorker({ force = false } = {}) {
     console.log(`[Outreach Worker] Found ${dueProspects.length} prospect(s) due. Beginning sequential send with jitter...`);
 
     let processedCount = 0;
+    let awaitingApprovalCount = 0;
     const results = [];
+    const approvedQueue = [];
 
-    for (let i = 0; i < dueProspects.length; i++) {
-      const prospect = dueProspects[i];
-      const nextStep = (prospect.current_step || 0) + 1;
+    for (const prospect of dueProspects) {
+      const stages = getProspectStages(prospect);
+      const nextStep = getNextPendingStep(stages, prospect.current_step || 0);
+      if (!nextStep || nextStep > 4) continue;
 
-      if (nextStep > 4) {
+      const stageObj = stages[String(nextStep)];
+      if (!stageObj || stageObj.status !== 'approved') {
+        awaitingApprovalCount++;
+        console.log(`[Outreach Worker] Waiting for human approval on Stage ${nextStep} for ${prospect.clinic_name || prospect.email}.`);
+        results.push({
+          id: prospect.id,
+          email: prospect.email,
+          step: nextStep,
+          status: 'awaiting_approval',
+        });
         continue;
       }
+
+      approvedQueue.push({ prospect, nextStep });
+    }
+
+    for (let i = 0; i < approvedQueue.length; i++) {
+      const { prospect, nextStep } = approvedQueue[i];
 
       // Apply randomized sending jitter (8 to 19 minutes in production pacing, 2s if forced in testing)
       if (i > 0) {
@@ -86,7 +105,7 @@ export async function runOutreachQueueWorker({ force = false } = {}) {
         await new Promise((resolve) => setTimeout(resolve, jitterSeconds * 1000));
       }
 
-      console.log(`[Outreach Worker] Dispatching Step ${nextStep} to ${prospect.email} (${prospect.clinic_name || 'Clinic'})...`);
+      console.log(`[Outreach Worker] Dispatching approved Stage ${nextStep} to ${prospect.email} (${prospect.clinic_name || 'Company'})...`);
 
       const dispatchResult = await sendOutreachStep({
         prospectId: prospect.id,
@@ -105,8 +124,16 @@ export async function runOutreachQueueWorker({ force = false } = {}) {
 
         // Notify Telegram of automated follow-up dispatch
         await sendTelegram(
-          `📤 <b>Outreach Dispatched (Step ${nextStep}/4)</b>\n\nClinic: <b>${prospect.clinic_name || 'N/A'}</b>\nDoctor: ${prospect.doctor_name || 'N/A'}\nEmail: <code>${prospect.email}</code>\nNext Due: ${dispatchResult.prospect?.next_due_at ? DateTime.fromISO(dispatchResult.prospect.next_due_at).setZone(config.timezone).toFormat('LLL dd, hh:mm a') + ' EST' : 'Completed'}`
+          `📤 <b>Outreach Dispatched (Stage ${nextStep}/4)</b>\n\nBusiness: <b>${prospect.clinic_name || 'N/A'}</b>\nOwner: ${prospect.doctor_name || 'N/A'}\nEmail: <code>${prospect.email}</code>\nNext Due: ${dispatchResult.prospect?.next_due_at ? DateTime.fromISO(dispatchResult.prospect.next_due_at).setZone(config.timezone).toFormat('LLL dd, hh:mm a') + ' EST' : 'Completed'}`
         );
+      } else if (dispatchResult.awaitingApproval) {
+        awaitingApprovalCount++;
+        results.push({
+          id: prospect.id,
+          email: prospect.email,
+          step: nextStep,
+          status: 'awaiting_approval',
+        });
       } else {
         console.error(`[Outreach Worker] Failed dispatching to ${prospect.email}:`, dispatchResult.error);
         results.push({
@@ -119,9 +146,9 @@ export async function runOutreachQueueWorker({ force = false } = {}) {
       }
     }
 
-    console.log(`[Outreach Worker] Queue batch finished. Sent ${processedCount} email(s).`);
+    console.log(`[Outreach Worker] Queue batch finished. Sent ${processedCount} approved email(s), ${awaitingApprovalCount} waiting for approval.`);
     isQueueProcessing = false;
-    return { status: 'completed', processedCount, results };
+    return { status: 'completed', processedCount, awaitingApprovalCount, results };
   } catch (err) {
     isQueueProcessing = false;
     console.error('[Outreach Worker] Fatal error in queue processor:', err);

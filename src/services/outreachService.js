@@ -3,11 +3,17 @@ import { config } from '../config.js';
 import { sendEmail } from './mailer.js';
 import { sendTelegram } from './telegram.js';
 import {
-  outreachStep1Template,
-  outreachStep2Template,
-  outreachStep3Template,
-  outreachStep4Template,
-} from '../templates/outreachTemplates.js';
+  STAGE_NUMBERS,
+  applyOwnerGreetingToStages,
+  generatePersonalizedStages,
+  getNextPendingStep,
+  getProspectStages,
+  isSendableEmail,
+  preserveEmailStages,
+  renderStageEmailPayload,
+  stripFooterForEditor,
+  withUpdatedStagesInQualBreakdown,
+} from './stageSequenceService.js';
 
 const SUPABASE_URL = config.supabase.url;
 const SUPABASE_KEY = config.supabase.anonKey;
@@ -226,6 +232,26 @@ export async function addProspect({
     return { success: false, message: 'Prospect with this email already exists', prospect: existing };
   }
 
+  const baseQualBreakdown = qual_breakdown && typeof qual_breakdown === 'object' ? { ...qual_breakdown } : {};
+  const seededStages = baseQualBreakdown.email_stages
+    ? baseQualBreakdown.email_stages
+    : generatePersonalizedStages({
+        doctor_name: (doctorName || '').trim() || null,
+        clinic_name: (clinicName || '').trim() || null,
+        email: normalizedEmail,
+        city: (city || '').trim() || null,
+        treatment: (treatment || 'Emergency Service').trim(),
+        phone: phone ? String(phone).trim() : null,
+        specific_observation: specific_observation || null,
+        niche: niche || 'hvac',
+        harvey_draft: harvey_draft || null,
+        qual_score: qual_score !== undefined && qual_score !== null ? Number(qual_score) : null,
+        qual_grade: qual_grade || null,
+        qual_breakdown: baseQualBreakdown,
+        review_count: review_count !== undefined && review_count !== null ? Number(review_count) : null,
+        google_rating: google_rating !== undefined && google_rating !== null ? Number(google_rating) : null,
+      });
+
   const payload = {
     doctor_name: (doctorName || '').trim() || null,
     clinic_name: (clinicName || '').trim() || null,
@@ -247,7 +273,7 @@ export async function addProspect({
     qual_score: qual_score !== undefined && qual_score !== null ? Number(qual_score) : null,
     qual_grade: qual_grade || null,
     qual_status: qual_status || null,
-    qual_breakdown: qual_breakdown || {},
+    qual_breakdown: withUpdatedStagesInQualBreakdown(baseQualBreakdown, seededStages),
     review_count: review_count !== undefined && review_count !== null ? Number(review_count) : null,
     google_rating: google_rating !== undefined && google_rating !== null ? Number(google_rating) : null,
     fleet_size: fleet_size !== undefined && fleet_size !== null ? Number(fleet_size) : null,
@@ -325,74 +351,72 @@ export async function getDueProspects(limit = 10) {
 }
 
 /**
- * Render email content and subject based on step number.
- * PRIORITY: If the prospect has a Harvey-generated draft (harvey_draft + harvey_status=passed),
- * use that for Step 1 instead of the static template. Steps 2-4 always use templates.
+ * Render email content and subject based on step number from the prospect's
+ * customizable 4-stage sequence (`qual_breakdown.email_stages`), falling back
+ * deterministically to personalized defaults when a prospect has not saved edits yet.
  */
 export function renderStepContent(stepNumber, prospect) {
-  const step = Number(stepNumber);
-  const data = {
-    doctorName: prospect.doctor_name,
-    clinicName: prospect.clinic_name,
-    city: prospect.city,
-    treatment: prospect.treatment,
-    prospectEmail: prospect.email,
-    originalSubject: prospect.original_subject,
-    specificObservation: prospect.specific_observation,
-    niche: prospect.niche || 'medspa',
-  };
-
-  // For Step 1: Use Harvey's personalized draft if available and passed quality gate
-  if (step === 1 && prospect.harvey_draft && prospect.harvey_status === 'passed') {
-    const harveyBody = prospect.harvey_draft.split('\n\n--\n')[0].trim();
-    const harveySubject = prospect.original_subject || `quick question - ${(prospect.clinic_name || 'practice').toLowerCase()} inquiries`;
-    const unsubUrl = `https://suregreet-automation.onrender.com/outreach/unsubscribe?email=${encodeURIComponent(prospect.email)}`;
-    const html = `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #111827; max-width: 520px;">
-      ${harveyBody.split('\n\n').map(p => `<p style="margin: 0 0 12px 0;">${p.replace(/\n/g, '<br>')}</p>`).join('\n')}
-      <p style="margin: 16px 0 0 0; font-size: 11px; color: #9ca3af; border-top: 1px solid #e5e7eb; padding-top: 8px;">Opt out: <a href="${unsubUrl}" style="color: #9ca3af;">unsubscribe</a></p>
-    </div>`;
-
-    return {
-      subject: harveySubject,
-      text: prospect.harvey_draft,
-      html,
-      engine: 'harvey',
-    };
-  }
-
-  switch (step) {
-    case 1:
-      return outreachStep1Template(data);
-    case 2:
-      return outreachStep2Template(data);
-    case 3:
-      return outreachStep3Template(data);
-    case 4:
-      return outreachStep4Template(data);
-    default:
-      throw new Error(`Invalid step number: ${stepNumber}. Must be 1, 2, 3, or 4.`);
-  }
+  return renderStageEmailPayload(prospect, Number(stepNumber));
 }
 
 /**
- * Dispatch an outreach email step with RFC 2822 / 5322 MIME threading
+ * Dispatch an outreach email step with RFC 2822 / 5322 MIME threading.
+ * Enforces strict human-in-the-loop approval per stage (`stage.status === 'approved'`).
  */
-export async function sendOutreachStep({ prospectId, stepNumber }) {
-  const prospect = await getProspectById(prospectId);
+export async function sendOutreachStep({
+  prospectId,
+  stepNumber,
+  prospectOverride = null,
+  sendEmailFn = sendEmail,
+  updateProspectFn = updateProspect,
+} = {}) {
+  const prospect = prospectOverride || (await getProspectById(prospectId));
   if (!prospect) {
     return { success: false, error: 'Prospect not found in Supabase' };
   }
 
-  // Safety protection against emailing unsubscriptions or replied doctors
+  // Safety protection against emailing unsubscribed, replied, or booked prospects
   if (prospect.status === 'unsubscribed') {
     return { success: false, error: 'Prospect is unsubscribed. Aborting.' };
   }
   if (prospect.status === 'replied') {
     return { success: false, error: 'Prospect has already replied. Sequence paused.' };
   }
+  if (prospect.status === 'meeting_booked') {
+    return { success: false, error: 'Prospect already booked a meeting. Sequence paused.' };
+  }
+
+  if (!isSendableEmail(prospect.email)) {
+    return {
+      success: false,
+      invalidEmail: true,
+      error: `Valid recipient email required before sending (current: "${prospect.email || 'none'}"). Edit the email in the prospect corner panel first.`,
+    };
+  }
 
   const step = Number(stepNumber);
-  const rendered = renderStepContent(step, prospect);
+  if (!STAGE_NUMBERS.includes(step)) {
+    return { success: false, error: `Invalid stage step ${stepNumber}. Must be 1–4.` };
+  }
+
+  const stages = getProspectStages(prospect);
+  const stageObj = stages[String(step)];
+
+  if (!stageObj || stageObj.status === 'skipped') {
+    return { success: false, skipped: true, error: `Stage ${step} is marked as skipped.` };
+  }
+  if (stageObj.status === 'sent') {
+    return { success: false, alreadySent: true, error: `Stage ${step} has already been sent.` };
+  }
+  if (stageObj.status !== 'approved') {
+    return {
+      success: false,
+      awaitingApproval: true,
+      error: `Stage ${step} is still a draft (${stageObj.status}). Approve Stage ${step} before sending.`,
+    };
+  }
+
+  const rendered = renderStageEmailPayload(prospect, step);
 
   // RFC 5322 Message-ID construction
   const messageId = `<sg-${prospect.id}-step${step}-${Date.now()}@suregreet.ai>`;
@@ -406,13 +430,13 @@ export async function sendOutreachStep({ prospectId, stepNumber }) {
     references = initialId === inReplyTo ? initialId : `${initialId} ${inReplyTo}`;
   }
 
-  console.log(`[Outreach MIME] Dispatching Step ${step} to ${prospect.email}`);
+  console.log(`[Outreach MIME] Dispatching Stage ${step} to ${prospect.email}`);
   if (inReplyTo) {
     console.log(`[Outreach MIME Threading] In-Reply-To: ${inReplyTo} | References: ${references}`);
   }
 
-  const emailRes = await sendEmail({
-    to: prospect.email,
+  const emailRes = await sendEmailFn({
+    to: prospect.email.trim(),
     subject: rendered.subject,
     text: rendered.text,
     html: rendered.html,
@@ -425,30 +449,274 @@ export async function sendOutreachStep({ prospectId, stepNumber }) {
     return { success: false, error: emailRes?.error || 'Email dispatch failed' };
   }
 
-  // Calculate schedule for next step
-  const nextDueAt = calculateNextDueAt(step, new Date());
-  const finalStatus = step >= 4 ? 'completed' : 'active';
+  const nowIso = new Date().toISOString();
+  const nextStages = {
+    ...stages,
+    [String(step)]: {
+      ...stageObj,
+      status: 'sent',
+      sentAt: nowIso,
+      updatedAt: nowIso,
+    },
+  };
+
+  const nextPendingStep = getNextPendingStep(nextStages, step);
+  const nextDueAt = nextPendingStep ? calculateNextDueAt(step, new Date()) : null;
+  const finalStatus = nextPendingStep ? 'active' : 'completed';
 
   const updates = {
     status: finalStatus,
     current_step: step,
-    last_sent_at: new Date().toISOString(),
+    last_sent_at: nowIso,
     next_due_at: nextDueAt,
     last_message_id: messageId,
     initial_message_id: prospect.initial_message_id || messageId,
-    original_subject: prospect.original_subject || rendered.subject,
+    original_subject: step === 1 ? rendered.subject : prospect.original_subject || rendered.subject,
+    qual_breakdown: withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages),
   };
 
-  const updatedProspect = await updateProspect(prospect.id, updates);
+  const updatedProspect = await updateProspectFn(prospect.id, updates);
 
   return {
     success: true,
     step,
     prospect: updatedProspect,
+    stages: nextStages,
     messageId,
     emailResult: emailRes,
   };
 }
+
+/**
+ * Update editable Business Name, Owner/Prospect Name, and Email in one clean call.
+ */
+export async function updateProspectContact(
+  prospectId,
+  { doctorName, clinicName, email, applyGreeting = true } = {},
+  { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
+) {
+  const prospect = await getProspectFn(prospectId);
+  if (!prospect) {
+    return { success: false, statusCode: 404, error: 'Prospect not found' };
+  }
+
+  const updates = {};
+  if (clinicName !== undefined) {
+    updates.clinic_name = String(clinicName || '').trim() || prospect.clinic_name;
+  }
+  if (doctorName !== undefined) {
+    updates.doctor_name = String(doctorName || '').trim() || null;
+  }
+
+  if (email !== undefined) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      return { success: false, statusCode: 400, error: 'Please enter a valid email address.' };
+    }
+    if (cleanEmail !== String(prospect.email || '').trim().toLowerCase()) {
+      const conflict = await getProspectFn(cleanEmail);
+      if (conflict && String(conflict.id) !== String(prospect.id)) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: `Email ${cleanEmail} already belongs to another prospect (${conflict.clinic_name || conflict.id}).`,
+        };
+      }
+      updates.email = cleanEmail;
+    }
+  }
+
+  let nextStages = getProspectStages({ ...prospect, ...updates });
+  if (applyGreeting && (doctorName !== undefined || clinicName !== undefined)) {
+    nextStages = applyOwnerGreetingToStages(
+      nextStages,
+      updates.doctor_name !== undefined ? updates.doctor_name : prospect.doctor_name,
+      updates.clinic_name || prospect.clinic_name,
+      prospect.niche || 'hvac'
+    );
+    updates.qual_breakdown = withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages);
+  }
+
+  const updated = await updateProspectFn(prospect.id, updates);
+  if (!updated) {
+    return { success: false, statusCode: 500, error: 'Failed to save prospect contact details.' };
+  }
+
+  return {
+    success: true,
+    prospect: updated,
+    stages: getProspectStages(updated),
+  };
+}
+
+/**
+ * Save, approve, unapprove, or skip an individual stage (1–4) for a prospect.
+ */
+export async function updateProspectStage(
+  prospectId,
+  stepNumber,
+  { subject, body, context, action = 'save' } = {},
+  { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
+) {
+  const step = Number(stepNumber);
+  if (!STAGE_NUMBERS.includes(step)) {
+    return { success: false, statusCode: 400, error: `Invalid stage number: ${stepNumber}` };
+  }
+
+  const prospect = await getProspectFn(prospectId);
+  if (!prospect) {
+    return { success: false, statusCode: 404, error: 'Prospect not found' };
+  }
+
+  const stages = getProspectStages(prospect);
+  const current = stages[String(step)];
+  if (current.status === 'sent') {
+    return { success: false, statusCode: 409, error: `Stage ${step} has already been sent and is locked.` };
+  }
+
+  const nextSubject = subject !== undefined ? String(subject).trim() : current.subject;
+  const nextBody = body !== undefined ? stripFooterForEditor(String(body)) : current.body;
+  const nextContext = context !== undefined ? String(context).trim() : current.context;
+
+  if (action !== 'skip' && (!nextSubject || !nextBody)) {
+    return { success: false, statusCode: 400, error: 'Both subject and email message body are required.' };
+  }
+
+  const contentChanged = nextSubject !== current.subject || nextBody !== current.body;
+  let nextStatus = current.status;
+  let approvedAt = current.approvedAt;
+
+  if (action === 'approve') {
+    nextStatus = 'approved';
+    approvedAt = new Date().toISOString();
+  } else if (action === 'unapprove' || (action === 'save' && contentChanged && current.status === 'approved')) {
+    nextStatus = 'draft';
+    approvedAt = null;
+  } else if (action === 'skip') {
+    nextStatus = 'skipped';
+    approvedAt = null;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextStages = {
+    ...stages,
+    [String(step)]: {
+      ...current,
+      subject: nextSubject || current.subject,
+      body: nextBody || current.body,
+      context: nextContext,
+      status: nextStatus,
+      customized: Boolean(current.customized || contentChanged || nextContext !== current.context),
+      approvedAt,
+      updatedAt: nowIso,
+    },
+  };
+
+  const qb = withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages);
+  const hasRemainingPending = Boolean(getNextPendingStep(nextStages, prospect.current_step || 0));
+  const updates = {
+    qual_breakdown: qb,
+    ...(step === 1 && nextSubject ? { original_subject: nextSubject } : {}),
+    ...(action === 'skip' && prospect.status === 'active' && !hasRemainingPending
+      ? { status: 'completed', next_due_at: null }
+      : {}),
+  };
+
+  const updated = await updateProspectFn(prospect.id, updates);
+  if (!updated) {
+    return { success: false, statusCode: 500, error: 'Failed to save stage changes.' };
+  }
+
+  return {
+    success: true,
+    step,
+    stage: nextStages[String(step)],
+    stages: nextStages,
+    prospect: updated,
+  };
+}
+
+/**
+ * Approve all unsent, unskipped stages (1–4) for a prospect in one step after user review.
+ */
+export async function approveAllUnsentStages(
+  prospectId,
+  steps = STAGE_NUMBERS,
+  { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
+) {
+  const prospect = await getProspectFn(prospectId);
+  if (!prospect) {
+    return { success: false, statusCode: 404, error: 'Prospect not found' };
+  }
+
+  const stages = getProspectStages(prospect);
+  const nowIso = new Date().toISOString();
+  const targetSet = new Set(steps.map((s) => Number(s)));
+  const nextStages = { ...stages };
+  let approvedCount = 0;
+
+  for (const stepNum of STAGE_NUMBERS) {
+    const key = String(stepNum);
+    const st = nextStages[key];
+    if (!targetSet.has(stepNum) || !st || st.status === 'sent' || st.status === 'skipped') continue;
+    nextStages[key] = {
+      ...st,
+      status: 'approved',
+      approvedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    approvedCount++;
+  }
+
+  const updated = await updateProspectFn(prospect.id, {
+    qual_breakdown: withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages),
+  });
+  if (!updated) {
+    return { success: false, statusCode: 500, error: 'Failed to approve sequence stages.' };
+  }
+
+  return { success: true, approvedCount, stages: nextStages, prospect: updated };
+}
+
+/**
+ * Regenerate personalized copy for unsent stage(s) from the latest prospect contact & brief info.
+ */
+export async function regenerateStagesForProspect(
+  prospectId,
+  { stepNumber = null } = {},
+  { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
+) {
+  const prospect = await getProspectFn(prospectId);
+  if (!prospect) {
+    return { success: false, statusCode: 404, error: 'Prospect not found' };
+  }
+
+  const currentStages = getProspectStages(prospect);
+  const freshStages = generatePersonalizedStages(prospect, { preserveExistingLegacyDraft: false });
+  const nextStages = { ...currentStages };
+
+  for (const num of STAGE_NUMBERS) {
+    if (stepNumber !== null && Number(stepNumber) !== num) continue;
+    const key = String(num);
+    if (currentStages[key]?.status === 'sent') continue;
+    nextStages[key] = {
+      ...freshStages[key],
+      status: 'draft',
+      approvedAt: null,
+    };
+  }
+
+  const updated = await updateProspectFn(prospect.id, {
+    qual_breakdown: withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages),
+  });
+  if (!updated) {
+    return { success: false, statusCode: 500, error: 'Failed to regenerate stage drafts.' };
+  }
+
+  return { success: true, stages: nextStages, prospect: updated };
+}
+
+export { preserveEmailStages };
 
 /**
  * Mark prospect as replied (stops any future follow-up)

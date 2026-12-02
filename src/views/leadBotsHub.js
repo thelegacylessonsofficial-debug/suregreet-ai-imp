@@ -14,7 +14,7 @@ export function renderLeadBotsHubHtml(keyQuery = '') {
           <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">4 Hired Operators Active</span>
         </div>
         <p class="text-xs text-[var(--text-secondary)] mt-1">
-          Autonomous Agency Team Roster: Lead Sourcing Hunter • Harvey Outbound Campaigner • 24/7 Voice Setter • Inbound LAARC Closer.
+          Autonomous Agency Team Roster: Lead Sourcing Hunter • Approval-Gated Emailer • 24/7 Voice Setter • Inbound LAARC Closer.
         </p>
       </div>
 
@@ -77,7 +77,7 @@ export function renderLeadBotsHubHtml(keyQuery = '') {
         </div>
       </div>
 
-      <!-- OPERATOR 2: Outbound Email Specialist (The Harvey Outreach Engine) -->
+      <!-- OPERATOR 2: Approval-Gated 4-Stage Outbound Emailer -->
       <div class="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-4 shadow-xl">
         <div class="flex items-start justify-between">
           <div class="flex items-center gap-3">
@@ -87,25 +87,25 @@ export function renderLeadBotsHubHtml(keyQuery = '') {
             <div>
               <div class="flex items-center gap-2">
                 <h3 class="font-bold text-sm text-[var(--text-primary)]">The Outbound Campaign Operator</h3>
-                <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 font-semibold border border-purple-500/20">Harvey Engine</span>
+                <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 font-semibold border border-emerald-500/20">4-Stage Approval</span>
               </div>
-              <p class="text-xs text-[var(--text-secondary)]">Multi-Touch RFC Sequence & Revenue Leak Math</p>
+              <p class="text-xs text-[var(--text-secondary)]">Per-Prospect Personalized 4-Stage Email Sequence</p>
             </div>
           </div>
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-400 border border-purple-500/20">
-            <span class="w-1.5 h-1.5 rounded-full bg-purple-400 pulse-dot"></span>
-            Queue Armed
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>
+            Stage-Gated
           </span>
         </div>
 
         <div class="p-3.5 rounded-xl bg-[var(--bg-card-subtle)] border border-[var(--border-subtle)] space-y-2 text-xs font-mono">
           <div class="flex justify-between items-center">
-            <span class="text-[var(--text-muted)]">Copy Frameworks:</span>
-            <span class="text-[var(--text-primary)]">PAS, QVC, BAB (Napkin Math), Bump, Breakup</span>
+            <span class="text-[var(--text-muted)]">Personalization:</span>
+            <span class="text-[var(--text-primary)]">Unique Business, Owner, Subject &amp; Context / Stage</span>
           </div>
           <div class="flex justify-between items-center">
-            <span class="text-[var(--text-muted)]">Anti-AI Gate:</span>
-            <span class="text-emerald-400">Strictly &lt; 65 Words • 0 Em-Dashes • 0 Clichés</span>
+            <span class="text-[var(--text-muted)]">Approval Lock:</span>
+            <span class="text-emerald-400">Zero Auto-Send Until Stage Explicitly Approved</span>
           </div>
           <div class="flex justify-between items-center">
             <span class="text-[var(--text-muted)]">Sending Hours:</span>
@@ -113,14 +113,14 @@ export function renderLeadBotsHubHtml(keyQuery = '') {
           </div>
           <div class="flex justify-between items-center">
             <span class="text-[var(--text-muted)]">Sequence Timing:</span>
-            <span class="text-[var(--text-primary)]">Day 1 → +2 Biz Days → +3 Biz Days → +3 Biz Days</span>
+            <span class="text-[var(--text-primary)]">Day 0 → +2 Biz Days → +3 Biz Days → +3 Biz Days</span>
           </div>
         </div>
 
         <div class="flex gap-2">
-          <a href="/outreach/preview${keyQuery}" class="flex-1 py-2 rounded-xl bg-purple-500 hover:opacity-90 text-white font-bold text-xs text-center transition flex items-center justify-center gap-1.5 shadow-md shadow-purple-500/15">
+          <a href="/outreach/prospects${keyQuery}" class="flex-1 py-2 rounded-xl bg-emerald-500 hover:opacity-90 text-black font-bold text-xs text-center transition flex items-center justify-center gap-1.5 shadow-md shadow-emerald-500/15">
             ${getSvgIcon('mail', 'w-3.5 h-3.5')}
-            <span>Open 4-Step Script Studio</span>
+            <span>Open 4-Stage Email Workspace</span>
           </a>
         </div>
       </div>

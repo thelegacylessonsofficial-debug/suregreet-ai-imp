@@ -429,3 +429,43 @@ test('real-world Google Maps & Harvey edge cases: parked domain-for-sale, non-tr
   assert.equal(true247.score, 68);
   assert.equal(true247.grade, 'B');
 });
+
+test('24-col Google Maps plumbing updates: Book online ServiceTitan/HousecallPro/Broccoli links and remodel/handyman categories', () => {
+  const bathRemodel = qualifyLead({
+    url: 'https://example-bath.com',
+    clinicName: 'Metro Bath Solutions',
+    phone: '(317) 555-0144',
+    reviewCount: 45,
+    googleRating: 4.9,
+    category: 'Bathroom remodeler',
+    niche: 'plumbing',
+    visibleText: 'Acrylic tub and shower replacement in one day.',
+  });
+  assert.equal(bathRemodel.score, 0);
+  assert.equal(bathRemodel.instantDisqualified, true);
+
+  const indianaFlow = qualifyLead(
+    {
+      url: 'https://www.indianaflow.com',
+      clinicName: 'Indiana Flow',
+      phone: '(317) 463-3569',
+      email: 'dispatch@indianaflow.com',
+      city: 'Indianapolis, IN',
+      streetAddress: '9753 Crosspoint Blvd',
+      reviewCount: 33,
+      googleRating: 5.0,
+      gmbHours: 'Closed Opens 8 AM Mon',
+      stackText: 'https://book.housecallpro.com/book/Indiana-Flow/123',
+      hasLiveScheduler: true,
+      hasHtmlForm: true,
+      hasFleetPhotos: true,
+      niche: 'plumbing',
+      visibleText: 'Residential plumbing repair and water heater replacement.',
+    },
+    { hasFleetPhotos: true }
+  );
+  assert.equal(indianaFlow.instantDisqualified, false);
+  assert.equal(indianaFlow.breakdown.painSignals.subScores.staticForm, 0);
+  assert.equal(indianaFlow.breakdown.compatibility, undefined);
+  assert.equal(indianaFlow.schedulingStack.stackName, 'Housecall Pro');
+});

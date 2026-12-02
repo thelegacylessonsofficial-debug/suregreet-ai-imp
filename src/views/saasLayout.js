@@ -63,9 +63,8 @@ export function renderSaasShell({
   const keyQuery = authKeyParam ? `?key=${encodeURIComponent(authKeyParam)}` : '';
 
   const navItems = [
-    { id: 'pipeline', label: 'Pipeline CRM', href: `/outreach/prospects${keyQuery}`, icon: 'pipeline', count: String(dynamicCounts?.pipeline ?? '') },
-    { id: 'scraper', label: 'Lead Hunter Studio', href: `/scraper/dashboard${keyQuery}`, icon: 'hunter', count: 'Free' },
-    { id: 'studio', label: 'Email Script Studio', href: `/outreach/preview${keyQuery}`, icon: 'studio', badge: 'Harvey' },
+    { id: 'pipeline', label: 'Pipeline & Email', href: `/outreach/prospects${keyQuery}`, icon: 'pipeline', count: String(dynamicCounts?.pipeline ?? '') },
+    { id: 'scraper', label: 'Lead Hunter', href: `/scraper/dashboard${keyQuery}`, icon: 'hunter', count: 'Live' },
   ];
 
   const sidebarLinksHtml = navItems
@@ -454,7 +453,7 @@ export function renderSaasShell({
     }
 
     async function runGlobalOutreachQueue() {
-      if (!confirm('Run outreach sequence worker now?\\n\\nThis will evaluate all active prospects and dispatch due steps inside business hours.')) return;
+      if (!confirm('Run approved outreach queue now?\\n\\nOnly stages explicitly marked Approved will send inside US business hours. Unapproved drafts stay paused.')) return;
       try {
         const res = await fetch(getAuthUrl('/test/run-outreach-queue'), {
           method: 'POST',

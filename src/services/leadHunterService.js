@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import crypto from 'crypto';
 import { runDigitalAudit } from './auditorService.js';
-import { addProspect, getProspectById, updateProspect, getProspectDedupeIndex } from './outreachService.js';
+import { addProspect, getProspectById, updateProspect, getProspectDedupeIndex, preserveEmailStages } from './outreachService.js';
 import { scrapeClinicWebsite, normalizeUrl } from './scraperService.js';
 import { qualifyLead, getQualificationBadge, DEFAULT_QUALIFY_THRESHOLD, getCityClimateProfile, isAffiliateShellDomain, isEnterpriseOrPeChain } from './qualifierService.js';
 
@@ -767,7 +767,7 @@ export async function commitLeadToSupabase(enrichedLead, existingProspectsMap) {
       patch.qual_score = qual.score;
       patch.qual_grade = qual.grade;
       patch.qual_status = qual.qualified ? 'qualified' : 'manual_override';
-      patch.qual_breakdown = qual;
+      patch.qual_breakdown = preserveEmailStages(existing.qual_breakdown, qual);
       patch.review_count = qual.reviewCount;
       patch.google_rating = qual.googleRating;
       patch.fleet_size = qual.fleetSize;

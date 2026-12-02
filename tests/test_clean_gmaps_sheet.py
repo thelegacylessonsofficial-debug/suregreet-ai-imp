@@ -97,6 +97,35 @@ class CleanGmapsSheetTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0].business_name, "Test HVAC")
 
+    def test_parse_24_col_no_qbf1pd_format_preserves_website_and_booking_url(self) -> None:
+        csv_body = (
+            '"hfpxzc href","xxVWCe","MW4etd","UY7F9","W4Efsd","W4Efsd 2","W4Efsd 3","W4Efsd 4","W4Efsd 5","UsdlK","lcr4fd href","Cw1rxd","R8c4Qb","Cw1rxd 2","R8c4Qb 2","ah5Ghc","A1zNzb href","J8zHNe","bbPy1","ah5Ghc 2","W4Efsd 6","Jn12ke src","doJOZc","W4Efsd 7"\n'
+            '"https://www.google.com/maps/place/Indiana+Flow/data=!1","Indiana Flow","5.0","(33)","Plumber","·","·","Closed","·","+1 317-463-3569","https://www.indianaflow.com/?utm_source=google","Website","Directions","","","On-site services","https://book.housecallpro.com/book/Indiana-Flow/123","Book online","","Online estimates","· Opens 8\u202fAM Mon","","","9753 Crosspoint Blvd"\n'
+            '"https://www.google.com/maps/place/Justin+Dorsey+Plumbing/data=!2","Justin Dorsey Plumbing","","","Plumber","·","9755 Randall Dr Unit 100B","Closes soon","·","+1 317-745-4830","https://www.justindorseyplumbing.com/","Website","Directions","","","","","","","· 2\u202fPM · Opens 7\u202fAM Mon","","",""\n'
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_file = Path(tmpdir) / "plumbing_24.csv"
+            csv_file.write_text(csv_body, encoding="utf-8")
+            rows = load_raw_gmaps_csv(csv_file)
+            self.assertEqual(len(rows), 2)
+
+            flow = rows[0]
+            self.assertEqual(flow.business_name, "Indiana Flow")
+            self.assertEqual(flow.review_count, 33)
+            self.assertEqual(flow.website, "https://www.indianaflow.com/")
+            self.assertEqual(flow.booking_url, "https://book.housecallpro.com/book/Indiana-Flow/123")
+            self.assertEqual(flow.street_address, "9753 Crosspoint Blvd")
+            self.assertEqual(flow.gmb_hours, "Closed Opens 8 AM Mon")
+            verdict = prefilter_gmaps_lead(flow)
+            self.assertTrue(verdict.passed_part1)
+            self.assertTrue(verdict.closed_weekends_or_5pm)
+
+            dorsey = rows[1]
+            self.assertEqual(dorsey.review_count, 0)
+            self.assertEqual(dorsey.street_address, "9755 Randall Dr Unit 100B")
+            verdict_dorsey = prefilter_gmaps_lead(dorsey)
+            self.assertFalse(verdict_dorsey.passed_part1)
+
 
 if __name__ == "__main__":
     unittest.main()
