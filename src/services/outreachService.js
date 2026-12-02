@@ -5,6 +5,7 @@ import { sendTelegram } from './telegram.js';
 import {
   STAGE_NUMBERS,
   applyOwnerGreetingToStages,
+  formatDelayTimingLabel,
   generatePersonalizedStages,
   getNextPendingStep,
   getProspectStages,
@@ -110,17 +111,19 @@ export async function autoFreezeBookedProspect(email, bookingDetails = '') {
 /**
  * Calculates the next due timestamp for subsequent outreach steps.
  * Skips weekends (Saturday & Sunday) and sets the time in US Eastern Time.
+ * Supports optional customDelayDays (`0` schedules 1 minute later for fast test cycles).
  */
-export function calculateNextDueAt(currentStep, baseDate = new Date()) {
-  if (currentStep >= 4) {
+export function calculateNextDueAt(currentStep, baseDate = new Date(), customDelayDays = null) {
+  const hasCustom = customDelayDays !== null && customDelayDays !== undefined && Number.isFinite(Number(customDelayDays));
+  if (!hasCustom && currentStep >= 4) {
     return null; // Sequence complete
   }
 
-  // Business days delay:
-  // Step 1 -> Step 2: 2 business days
-  // Step 2 -> Step 3: 3 business days
-  // Step 3 -> Step 4: 3 business days
-  const daysToAdd = currentStep === 1 ? 2 : 3;
+  const daysToAdd = hasCustom ? Math.max(0, Math.min(30, Math.round(Number(customDelayDays)))) : currentStep === 1 ? 2 : 3;
+
+  if (daysToAdd === 0) {
+    return DateTime.fromJSDate(baseDate).plus({ minutes: 1 }).toUTC().toISO();
+  }
 
   let dt = DateTime.fromJSDate(baseDate).setZone(config.timezone);
   let added = 0;
@@ -369,6 +372,8 @@ export async function sendOutreachStep({
   prospectOverride = null,
   sendEmailFn = sendEmail,
   updateProspectFn = updateProspect,
+  sendTelegramFn = sendTelegram,
+  notifyTelegram = true,
 } = {}) {
   const prospect = prospectOverride || (await getProspectById(prospectId));
   if (!prospect) {
@@ -456,12 +461,15 @@ export async function sendOutreachStep({
       ...stageObj,
       status: 'sent',
       sentAt: nowIso,
+      sentFrom: emailRes.from || '',
+      messageId: emailRes.messageId || messageId,
       updatedAt: nowIso,
     },
   };
 
   const nextPendingStep = getNextPendingStep(nextStages, step);
-  const nextDueAt = nextPendingStep ? calculateNextDueAt(step, new Date()) : null;
+  const nextDelayDays = nextPendingStep ? nextStages[String(nextPendingStep)]?.delayDays : null;
+  const nextDueAt = nextPendingStep ? calculateNextDueAt(step, new Date(), nextDelayDays) : null;
   const finalStatus = nextPendingStep ? 'active' : 'completed';
 
   const updates = {
@@ -477,12 +485,37 @@ export async function sendOutreachStep({
 
   const updatedProspect = await updateProspectFn(prospect.id, updates);
 
+  if (notifyTelegram && typeof sendTelegramFn === 'function') {
+    const sentEst = DateTime.fromISO(nowIso).setZone(config.timezone).toFormat('LLL dd, hh:mm a') + ' EST';
+    const nextEst = nextDueAt
+      ? DateTime.fromISO(nextDueAt).setZone(config.timezone).toFormat('ccc LLL dd, hh:mm a') + ' EST'
+      : 'Sequence Completed';
+    const nextIst = nextDueAt
+      ? DateTime.fromISO(nextDueAt).setZone('Asia/Kolkata').toFormat('ccc LLL dd, hh:mm a') + ' IST'
+      : '—';
+    try {
+      await sendTelegramFn(
+        `📤 <b>Email Dispatched (Step ${step}/4)</b>\n\n` +
+          `Business: <b>${prospect.clinic_name || 'N/A'}</b>\n` +
+          `Owner: ${prospect.doctor_name || 'N/A'}\n` +
+          `To: <code>${prospect.email}</code>\n` +
+          `From: <code>${emailRes.from || 'Configured Sender'}</code>\n` +
+          `Subject: <i>${rendered.subject}</i>\n` +
+          `Sent At: ${sentEst}\n` +
+          `Next Step (Step ${nextPendingStep || '-'}): ${nextDueAt ? `${nextEst} (${nextIst})` : nextEst}`
+      );
+    } catch (tgErr) {
+      console.warn('[Outreach] Telegram dispatch notification failed:', tgErr.message);
+    }
+  }
+
   return {
     success: true,
     step,
     prospect: updatedProspect,
     stages: nextStages,
     messageId,
+    nextDueAt,
     emailResult: emailRes,
   };
 }
@@ -555,7 +588,7 @@ export async function updateProspectContact(
 export async function updateProspectStage(
   prospectId,
   stepNumber,
-  { subject, body, context, action = 'save' } = {},
+  { subject, body, context, delayDays, action = 'save' } = {},
   { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
 ) {
   const step = Number(stepNumber);
@@ -597,6 +630,14 @@ export async function updateProspectStage(
     approvedAt = null;
   }
 
+  const nextDelayDays =
+    step === 1
+      ? 0
+      : delayDays !== undefined && delayDays !== null && Number.isFinite(Number(delayDays))
+      ? Math.max(0, Math.min(30, Math.round(Number(delayDays))))
+      : current.delayDays;
+  const delayChanged = nextDelayDays !== current.delayDays;
+
   const nowIso = new Date().toISOString();
   const nextStages = {
     ...stages,
@@ -605,18 +646,25 @@ export async function updateProspectStage(
       subject: nextSubject || current.subject,
       body: nextBody || current.body,
       context: nextContext,
+      delayDays: nextDelayDays,
+      timing: formatDelayTimingLabel(step, nextDelayDays),
       status: nextStatus,
-      customized: Boolean(current.customized || contentChanged || nextContext !== current.context),
+      customized: Boolean(current.customized || contentChanged || delayChanged || nextContext !== current.context),
       approvedAt,
       updatedAt: nowIso,
     },
   };
 
   const qb = withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages);
-  const hasRemainingPending = Boolean(getNextPendingStep(nextStages, prospect.current_step || 0));
+  const nextPendingStep = getNextPendingStep(nextStages, prospect.current_step || 0);
+  const hasRemainingPending = Boolean(nextPendingStep);
+  const shouldRecalcDue =
+    delayChanged && prospect.status === 'active' && nextPendingStep === step && Boolean(prospect.last_sent_at);
+
   const updates = {
     qual_breakdown: qb,
     ...(step === 1 && nextSubject ? { original_subject: nextSubject } : {}),
+    ...(shouldRecalcDue ? { next_due_at: calculateNextDueAt(step - 1, new Date(prospect.last_sent_at), nextDelayDays) } : {}),
     ...(action === 'skip' && prospect.status === 'active' && !hasRemainingPending
       ? { status: 'completed', next_due_at: null }
       : {}),

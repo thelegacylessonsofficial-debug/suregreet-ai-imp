@@ -169,11 +169,23 @@ export function formatSalutation(doctorName, clinicName, niche = 'hvac') {
   const shortClinic = getShortBusinessName(clinicName);
   const isTrade = niche !== 'medspa';
 
-  // Check if doctorName is missing, empty, or a generic placeholder title
+  // Check if doctorName is missing, empty, or a generic placeholder title (or matches business slug like "Oaksheatandair")
+  const strippedOwner = String(doctorName || '')
+    .trim()
+    .replace(/\s*\(owner(?:\s+contact)?\)\s*$/i, '')
+    .trim();
+  const bizSlug = String(clinicName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ownerSlug = strippedOwner.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const matchesBizSlug = Boolean(
+    bizSlug && ownerSlug && ownerSlug.length >= 5 && (bizSlug.startsWith(ownerSlug) || ownerSlug.startsWith(bizSlug.slice(0, 8)))
+  );
+
   const isPlaceholder =
     !doctorName ||
     !doctorName.trim() ||
-    /^(doctor|owner|founder|director|medical director|operations lead|operations manager|manager|admin|team|info)\b/i.test(doctorName.trim()) ||
+    !strippedOwner ||
+    matchesBizSlug ||
+    /^(doctor|owner|founder|director|medical director|operations lead|operations manager|manager|admin|team|info|johndoe|janedoe|unknown|test)\b/i.test(strippedOwner) ||
     doctorName.includes('Medical Director') ||
     doctorName.includes('Operations Lead') ||
     doctorName.includes('Operations Manager') ||
@@ -183,7 +195,7 @@ export function formatSalutation(doctorName, clinicName, niche = 'hvac') {
     return shortClinic ? `team at ${shortClinic}` : 'there';
   }
 
-  let clean = doctorName.trim();
+  let clean = strippedOwner;
   if (isTrade) {
     // For trade niches, strip any "Dr." prefixes and extract clean first name
     clean = clean.replace(/^dr\.?\s+/i, '');

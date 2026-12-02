@@ -63,7 +63,8 @@ export function renderSaasShell({
   const keyQuery = authKeyParam ? `?key=${encodeURIComponent(authKeyParam)}` : '';
 
   const navItems = [
-    { id: 'pipeline', label: 'Pipeline & Email', href: `/outreach/prospects${keyQuery}`, icon: 'pipeline', count: String(dynamicCounts?.pipeline ?? '') },
+    { id: 'pipeline', label: 'Pipeline CRM', href: `/outreach/prospects${keyQuery}`, icon: 'pipeline', count: String(dynamicCounts?.pipeline ?? '') },
+    { id: 'automation', label: 'Email Automation', href: `/outreach/automation${keyQuery}`, icon: 'mail', count: String(dynamicCounts?.automation ?? '4-Step') },
     { id: 'scraper', label: 'Lead Hunter', href: `/scraper/dashboard${keyQuery}`, icon: 'hunter', count: 'Live' },
   ];
 

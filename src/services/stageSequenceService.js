@@ -16,39 +16,81 @@ export const STAGE_METADATA = {
     step: 1,
     title: 'Stage 1 · Initial Outreach',
     timing: 'Day 0',
+    defaultDelayDays: 0,
     defaultRole: 'First personalized touch based on website/GMB leak',
   },
   2: {
     step: 2,
     title: 'Stage 2 · Follow-Up',
     timing: '+2 Biz Days',
+    defaultDelayDays: 2,
     defaultRole: 'Short personalized follow-up on missed calls & scheduling',
   },
   3: {
     step: 3,
     title: 'Stage 3 · Value & Math',
     timing: '+3 Biz Days',
+    defaultDelayDays: 3,
     defaultRole: 'Job-value leak breakdown + zero-risk test offer',
   },
   4: {
     step: 4,
     title: 'Stage 4 · Final Follow-Up',
     timing: '+3 Biz Days',
+    defaultDelayDays: 3,
     defaultRole: 'Polite closing note leaving the door open',
   },
 };
 
+export function formatDelayTimingLabel(stepNum, delayDays) {
+  if (Number(stepNum) === 1) return 'Day 0 (Manual / Queue)';
+  const d = Number.isFinite(Number(delayDays)) ? Number(delayDays) : STAGE_METADATA[stepNum]?.defaultDelayDays ?? 2;
+  if (d === 0) return '+0 Days (Same-Day Test)';
+  return `+${d} Biz Day${d === 1 ? '' : 's'}`;
+}
+
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 /**
- * Return true if an email address is syntactically valid and not a synthetic placeholder.
+ * Return true if an email address is syntactically valid and not a synthetic/placeholder address.
  */
 export function isSendableEmail(email = '') {
   const cleaned = String(email || '').trim().toLowerCase();
   if (!cleaned || !SIMPLE_EMAIL_RE.test(cleaned)) return false;
-  if (/^(?:noemail|no-email|pending[-_.]|unknown|example)@/i.test(cleaned)) return false;
-  if (/(?:no-website\.invalid|example\.com)$/i.test(cleaned)) return false;
+  if (/^(?:noemail|no-email|pending[-_.]|unknown|example|johndoe|janedoe|test|your|name|sample|demo|nobody)@/i.test(cleaned)) {
+    return false;
+  }
+  if (/(?:no-website\.invalid|example\.com|email\.com)$/i.test(cleaned)) return false;
   return true;
+}
+
+/**
+ * Detect whether an owner/prospect name is missing or a scraped placeholder like "Owner / Operations Lead" or "Johndoe".
+ */
+export function isPlaceholderOwnerName(ownerName = '', businessName = '') {
+  const raw = String(ownerName || '').trim();
+  if (!raw) return true;
+  if (
+    /^(doctor|owner|founder|director|medical director|operations lead|operations manager|manager|admin|team|info|johndoe|janedoe|unknown|test)\b/i.test(
+      raw
+    ) ||
+    raw.includes('Medical Director') ||
+    raw.includes('Operations Lead') ||
+    raw.includes('Operations Manager') ||
+    raw.toLowerCase().startsWith('owner')
+  ) {
+    return true;
+  }
+  const stripped = raw.replace(/\s*\(owner(?:\s+contact)?\)\s*$/i, '').trim().toLowerCase();
+  if (!stripped || /^(?:johndoe|janedoe|unknown|owner|admin|office|info|contact|service|sales|dispatch)$/.test(stripped)) {
+    return true;
+  }
+  const bizSlug = String(businessName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ownerSlug = stripped.replace(/[^a-z0-9]/g, '');
+  if (bizSlug && ownerSlug && ownerSlug.length >= 5 && (bizSlug.startsWith(ownerSlug) || ownerSlug.startsWith(bizSlug.slice(0, 8)))) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -223,10 +265,12 @@ export function generatePersonalizedStages(prospect = {}, { preserveExistingLega
 
   const buildStage = (stepNum, subject, body, context) => {
     const alreadySentLegacy = stepNum <= legacySentStep;
+    const delayDays = STAGE_METADATA[stepNum].defaultDelayDays;
     return {
       step: stepNum,
       title: STAGE_METADATA[stepNum].title,
-      timing: STAGE_METADATA[stepNum].timing,
+      delayDays,
+      timing: formatDelayTimingLabel(stepNum, delayDays),
       subject,
       body,
       context,
@@ -234,6 +278,8 @@ export function generatePersonalizedStages(prospect = {}, { preserveExistingLega
       customized: useLegacyForStep1 && stepNum === 1,
       approvedAt: alreadySentLegacy ? prospect.last_sent_at || nowIso : null,
       sentAt: alreadySentLegacy ? prospect.last_sent_at || nowIso : null,
+      sentFrom: '',
+      messageId: '',
       updatedAt: nowIso,
     };
   };
@@ -267,10 +313,17 @@ export function getProspectStages(prospect = {}) {
     const base = defaults[key];
     if (saved && typeof saved === 'object') {
       const validStatus = STAGE_STATUSES.includes(saved.status) ? saved.status : base.status;
+      const delayDays =
+        stepNum === 1
+          ? 0
+          : Number.isFinite(Number(saved.delayDays))
+          ? Math.max(0, Math.min(30, Math.round(Number(saved.delayDays))))
+          : base.delayDays;
       normalized[key] = {
         step: stepNum,
         title: saved.title || base.title,
-        timing: saved.timing || base.timing,
+        delayDays,
+        timing: formatDelayTimingLabel(stepNum, delayDays),
         subject: typeof saved.subject === 'string' && saved.subject.trim() ? saved.subject : base.subject,
         body: typeof saved.body === 'string' && saved.body.trim() ? stripFooterForEditor(saved.body) : base.body,
         context: typeof saved.context === 'string' ? saved.context : base.context,
@@ -278,6 +331,8 @@ export function getProspectStages(prospect = {}) {
         customized: Boolean(saved.customized),
         approvedAt: saved.approvedAt || null,
         sentAt: saved.sentAt || null,
+        sentFrom: saved.sentFrom || '',
+        messageId: saved.messageId || '',
         updatedAt: saved.updatedAt || base.updatedAt,
       };
     } else {

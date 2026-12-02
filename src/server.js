@@ -73,6 +73,7 @@ app.get('/', (req, res) => {
       'POST /inbox/test-triage',
       'GET /inbox/dashboard',
       'GET /outreach/prospects',
+      'GET /outreach/automation',
       'POST /outreach/prospects/create',
       'GET /outreach/prospect/:id/stages',
       'POST /outreach/prospect/:id/contact',

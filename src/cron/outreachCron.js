@@ -4,7 +4,6 @@ import { config } from '../config.js';
 import { getDueProspects, sendOutreachStep } from '../services/outreachService.js';
 import { getNextPendingStep, getProspectStages } from '../services/stageSequenceService.js';
 import { sendAutomationAlert } from '../services/alertService.js';
-import { sendTelegram } from '../services/telegram.js';
 
 let isQueueProcessing = false;
 
@@ -121,11 +120,6 @@ export async function runOutreachQueueWorker({ force = false } = {}) {
           status: 'dispatched',
           nextDueAt: dispatchResult.prospect?.next_due_at,
         });
-
-        // Notify Telegram of automated follow-up dispatch
-        await sendTelegram(
-          `📤 <b>Outreach Dispatched (Stage ${nextStep}/4)</b>\n\nBusiness: <b>${prospect.clinic_name || 'N/A'}</b>\nOwner: ${prospect.doctor_name || 'N/A'}\nEmail: <code>${prospect.email}</code>\nNext Due: ${dispatchResult.prospect?.next_due_at ? DateTime.fromISO(dispatchResult.prospect.next_due_at).setZone(config.timezone).toFormat('LLL dd, hh:mm a') + ' EST' : 'Completed'}`
-        );
       } else if (dispatchResult.awaitingApproval) {
         awaitingApprovalCount++;
         results.push({

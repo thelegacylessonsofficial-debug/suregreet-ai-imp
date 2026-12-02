@@ -9,9 +9,12 @@ import {
   getNextPendingStep,
   preserveEmailStages,
   isSendableEmail,
+  isPlaceholderOwnerName,
 } from '../src/services/stageSequenceService.js';
+import { formatSalutation } from '../src/templates/outreachTemplates.js';
 
 import {
+  calculateNextDueAt,
   renderStepContent,
   sendOutreachStep,
   updateProspectContact,
@@ -169,6 +172,7 @@ test('all 4 stages are independently customizable and render exact edited Subjec
 
 test('strict approval gate blocks unapproved sends, allows approved Stage 1, and leaves Stage 2 paused until approved', async () => {
   const sentEmails = [];
+  const telegramMsgs = [];
   const store = createInMemoryStore([
     {
       id: 'p-lock',
@@ -185,7 +189,11 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
   const deps = { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect };
   const fakeSendEmail = async (payload) => {
     sentEmails.push(payload);
-    return { success: true, messageId: payload.messageId, provider: 'mock' };
+    return { success: true, messageId: payload.messageId, from: 'Archit <archit@suregreet.com>', provider: 'mock' };
+  };
+  const fakeSendTelegram = async (msg) => {
+    telegramMsgs.push(msg);
+    return { ok: true };
   };
 
   // Unapproved Stage 1 must fail safely
@@ -195,25 +203,40 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
     prospectOverride: await store.getProspectById('p-lock'),
     sendEmailFn: fakeSendEmail,
     updateProspectFn: store.updateProspect,
+    sendTelegramFn: fakeSendTelegram,
   });
   assert.equal(blocked1.success, false);
   assert.equal(blocked1.awaitingApproval, true);
   assert.equal(sentEmails.length, 0);
+  assert.equal(telegramMsgs.length, 0);
 
   // Approve Stage 1 -> Send succeeds, Stage 1 turns 'sent', Stage 2 stays 'draft' and still blocks!
   await updateProspectStage('p-lock', 1, { subject: 'Custom S1 Subj', body: 'Hey Josh,\n\nStage 1 custom body.\n\nBest,\nArchit', action: 'approve' }, deps);
+  const beforeSendMs = Date.now();
   const ok1 = await sendOutreachStep({
     prospectId: 'p-lock',
     stepNumber: 1,
     prospectOverride: await store.getProspectById('p-lock'),
     sendEmailFn: fakeSendEmail,
     updateProspectFn: store.updateProspect,
+    sendTelegramFn: fakeSendTelegram,
   });
   assert.equal(ok1.success, true);
   assert.equal(sentEmails.length, 1);
   assert.equal(sentEmails[0].subject, 'Custom S1 Subj');
   assert.equal(ok1.stages['1'].status, 'sent');
   assert.equal(ok1.stages['2'].status, 'draft');
+  assert.ok(ok1.stages['1'].sentAt);
+  assert.ok(ok1.stages['1'].messageId);
+  assert.ok('sentFrom' in ok1.stages['1']);
+  assert.ok(ok1.nextDueAt);
+  const dueMs = new Date(ok1.nextDueAt).getTime();
+  assert.ok(dueMs > beforeSendMs + 24 * 60 * 60 * 1000, 'default Stage 2 delay should schedule >= 2 business days ahead');
+  const dueDay = new Date(ok1.nextDueAt).getUTCDay();
+  assert.ok(dueDay !== 0 && dueDay !== 6, 'next_due_at must not land on Saturday or Sunday');
+  assert.equal(telegramMsgs.length, 1);
+  assert.match(telegramMsgs[0], /admin@jwsplumbing\.net/);
+  assert.match(telegramMsgs[0], /Custom S1 Subj/);
 
   // Unapproved Stage 2 blocked even when prospect is active!
   const blocked2 = await sendOutreachStep({
@@ -222,10 +245,63 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
     prospectOverride: await store.getProspectById('p-lock'),
     sendEmailFn: fakeSendEmail,
     updateProspectFn: store.updateProspect,
+    sendTelegramFn: fakeSendTelegram,
   });
   assert.equal(blocked2.success, false);
   assert.equal(blocked2.awaitingApproval, true);
   assert.equal(sentEmails.length, 1);
+  assert.equal(telegramMsgs.length, 1);
+});
+
+test('custom delayDays (0 for same-day tests & N business days) drives and recalculates next_due_at', async () => {
+  const base = new Date('2026-12-04T15:00:00.000Z'); // Friday
+  const quickDue = new Date(calculateNextDueAt(1, base, 0));
+  const diffSec = (quickDue.getTime() - base.getTime()) / 1000;
+  assert.ok(diffSec >= 55 && diffSec <= 65, `delayDays=0 should schedule ~60s ahead, got ${diffSec}s`);
+
+  const bizDue = new Date(calculateNextDueAt(1, base, 2));
+  assert.ok(bizDue.getTime() > base.getTime() + 3 * 24 * 60 * 60 * 1000, 'Friday + 2 business days skips Sat/Sun');
+  assert.ok(bizDue.getUTCDay() !== 0 && bizDue.getUTCDay() !== 6);
+
+  const store = createInMemoryStore([
+    {
+      id: 'p-delay',
+      clinic_name: 'Delay Test Co',
+      doctor_name: 'Archit',
+      email: 'test-delay@suregreet.com',
+      city: 'Austin, TX',
+      niche: 'hvac',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+  ]);
+  const deps = { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect };
+  const fakeSendEmail = async (payload) => ({ success: true, messageId: payload.messageId, provider: 'mock' });
+  const fakeSendTelegram = async () => ({ ok: true });
+
+  await updateProspectStage('p-delay', 1, { subject: 'S1', body: 'Hey Archit,\n\nTest 1', action: 'approve' }, deps);
+  await updateProspectStage('p-delay', 2, { subject: 'S2', body: 'Hey Archit,\n\nTest 2', delayDays: 0, action: 'approve' }, deps);
+
+  const sentBefore = Date.now();
+  const s1Res = await sendOutreachStep({
+    prospectId: 'p-delay',
+    stepNumber: 1,
+    prospectOverride: await store.getProspectById('p-delay'),
+    sendEmailFn: fakeSendEmail,
+    updateProspectFn: store.updateProspect,
+    sendTelegramFn: fakeSendTelegram,
+  });
+  assert.equal(s1Res.success, true);
+  assert.ok(s1Res.nextDueAt);
+  const delta0Sec = (new Date(s1Res.nextDueAt).getTime() - sentBefore) / 1000;
+  assert.ok(delta0Sec >= 45 && delta0Sec <= 75, `Stage 2 delayDays=0 should put nextDueAt ~1 min out, got ${delta0Sec}s`);
+
+  // Updating Stage 2 delayDays to 3 while active & waiting on step 2 must recalculate next_due_at
+  const updRes = await updateProspectStage('p-delay', 2, { subject: 'S2', body: 'Hey Archit,\n\nTest 2 updated', delayDays: 3, action: 'approve' }, deps);
+  assert.equal(updRes.stages['2'].delayDays, 3);
+  const updatedRow = await store.getProspectById('p-delay');
+  assert.ok(new Date(updatedRow.next_due_at).getTime() > sentBefore + 2 * 24 * 60 * 60 * 1000);
 });
 
 test('corner contact editor updates Owner Name & Email, preserves sent stages, and catches duplicate email conflicts', async () => {
@@ -260,9 +336,15 @@ test('corner contact editor updates Owner Name & Email, preserves sent stages, a
 
   const deps = { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect };
 
-  // Placeholder email cannot send
+  // Placeholder email & owner checks catch synthetic scraper artifacts while keeping real human names
   assert.equal(isSendableEmail('noemail-kpe@no-website.invalid'), false);
+  assert.equal(isSendableEmail('johndoe@email.com'), false);
   assert.equal(isSendableEmail('owner@kpeplumbing.com'), true);
+  assert.equal(isPlaceholderOwnerName('Johndoe (Owner Contact)', 'Douglas Mechanical, Inc.'), true);
+  assert.equal(isPlaceholderOwnerName('Ezblastac (Owner Contact)', 'EZ Blast A/C & Heat, LLC'), true);
+  assert.equal(isPlaceholderOwnerName('Chrysti (Owner Contact)', "Wright's Air Conditioning"), false);
+  assert.equal(formatSalutation('Chrysti (Owner Contact)', "Wright's Air Conditioning", 'hvac'), 'Chrysti');
+  assert.equal(formatSalutation('Johndoe (Owner Contact)', 'Douglas Mechanical, Inc.', 'hvac'), 'team at Douglas Mechanical');
 
   // Duplicate email conflict returns 409
   const conflict = await updateProspectContact('c-1', { email: 'taken@otherco.com' }, deps);
@@ -343,9 +425,10 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
         prospectOverride: store.rows.get(String(opts.prospectId)),
         sendEmailFn: async (p) => {
           sent.push(p);
-          return { success: true, messageId: p.messageId, provider: 'test' };
+          return { success: true, messageId: p.messageId, from: 'Archit <archit@suregreet.com>', provider: 'test' };
         },
         updateProspectFn: store.updateProspect,
+        sendTelegramFn: async () => ({ ok: true }),
       }),
     getMailerStatus: () => ({ provider: 'hostinger', port443Ready: true, currentSender: 'Archit <archit@suregreet.com>', activeInboxes: ['archit@suregreet.com'] }),
   });
@@ -409,7 +492,25 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
     assert.equal(sent.length, 1);
     assert.equal(sent[0].subject, 'Cornwell approved subject');
 
-    // 4. Legacy /outreach/preview redirects cleanly to /outreach/prospects
+    // 4. Separate Email Automation Panel renders 4-Step verification matrix + timing labels + valid client JS
+    const autoRes = await fetch(`${base}/outreach/automation`);
+    assert.equal(autoRes.status, 200);
+    const autoHtml = await autoRes.text();
+    assert.match(autoHtml, /Email Automation — 4-Step Verification Matrix/);
+    assert.match(autoHtml, /step-cell-11111111-1111-1111-1111-111111111111-1/);
+    assert.match(autoHtml, /step-cell-11111111-1111-1111-1111-111111111111-4/);
+    assert.match(autoHtml, /Verify All 4 ✓/);
+    assert.match(autoHtml, /wsStageDelayInput/);
+    assert.match(autoHtml, /Sent /);
+    assert.match(autoHtml, /Next:/);
+    assert.match(autoHtml, /href="\/outreach\/automation"/);
+    const autoScripts = [...autoHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)].filter((m) => !/\bsrc=/i.test(m[0]));
+    assert.ok(autoScripts.length >= 2);
+    for (const m of autoScripts) {
+      new vm.Script(m[1]);
+    }
+
+    // 5. Legacy /outreach/preview redirects cleanly to /outreach/prospects
     const prevRes = await fetch(`${base}/outreach/preview?key=abc`, { redirect: 'manual' });
     assert.equal(prevRes.status, 302);
     assert.equal(prevRes.headers.get('location'), '/outreach/prospects?key=abc');

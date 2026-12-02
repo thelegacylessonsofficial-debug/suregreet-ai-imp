@@ -21,6 +21,7 @@ import {
 } from '../services/outreachService.js';
 import { buildProspectBrief, getProspectStages } from '../services/stageSequenceService.js';
 import { renderPipelineDashboardHtml } from '../views/outreachDashboardView.js';
+import { renderEmailAutomationHtml } from '../views/emailAutomationView.js';
 import { runOutreachQueueWorker } from '../cron/outreachCron.js';
 import { generateHarveyScript, auditHarveyCopy } from '../templates/outreachTemplates.js';
 import { sendEmail, getMailerStatus, verifyMailerConnection } from '../services/mailer.js';
@@ -82,8 +83,7 @@ export function createOutreachRouter(overrides = {}) {
     ...overrides,
   };
 
-  // 1. Pipeline & 4-Stage Email Approval Workspace
-  router.get('/prospects', async (req, res) => {
+  async function handleListView(req, res, renderHtmlFn) {
     const format = req.query.format;
     const statusFilter = req.query.status;
     const authKey = req.query.key || '';
@@ -112,14 +112,20 @@ export function createOutreachRouter(overrides = {}) {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.send(
-      renderPipelineDashboardHtml({
+      renderHtmlFn({
         list: prospects,
         mailerState: deps.getMailerStatus(),
         ownerEmail: config.ownerEmail,
         authKey,
       })
     );
-  });
+  }
+
+  // 1. Pipeline CRM View
+  router.get('/prospects', (req, res) => handleListView(req, res, renderPipelineDashboardHtml));
+
+  // 1a-panel. Dedicated Email Automation 4-Step Verification Matrix Panel
+  router.get('/automation', (req, res) => handleListView(req, res, renderEmailAutomationHtml));
 
   router.get('/dashboard', (req, res) => {
     const key = req.query.key ? `?key=${encodeURIComponent(req.query.key)}` : '';
@@ -226,7 +232,7 @@ export function createOutreachRouter(overrides = {}) {
 
   // 1d. Customize, Save Draft, Approve, Unapprove, or Skip Any Individual Stage (1-4)
   router.post('/prospect/:id/stage', async (req, res) => {
-    const { stepNumber, subject, body, context, action = 'save' } = req.body || {};
+    const { stepNumber, subject, body, context, delayDays, action = 'save' } = req.body || {};
     if (!stepNumber) {
       return res.status(400).json({ success: false, error: 'Field "stepNumber" (1-4) is required.' });
     }
@@ -235,6 +241,7 @@ export function createOutreachRouter(overrides = {}) {
         subject,
         body,
         context,
+        delayDays,
         action,
       });
       if (!result.success) {
