@@ -9,6 +9,7 @@ import { renderSaasShell, getSvgIcon } from './saasLayout.js';
 import {
   enrichProspectsForView,
   escapeHtml,
+  formatShortSenderHandle,
   formatUsPhone,
   getStageBadgeClass,
   getStageStatusLabel,
@@ -213,7 +214,9 @@ export function renderPipelineDashboardHtml({
                       const st = p.stages[String(num)];
                       const stCls = getStageBadgeClass(st.status);
                       const statusWord = getStageStatusLabel(st.status);
-                      return `<button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', ${num})" class="px-2 py-1 rounded-lg border font-mono text-[10px] font-bold transition hover:scale-105 cursor-pointer ${stCls}" title="Stage ${num}: ${escapeHtml(st.subject)} (${statusWord})">S${num}: ${statusWord}</button>`;
+                      const sentVia = st.status === 'sent' ? formatShortSenderHandle(st.sentFrom) : '';
+                      const labelText = sentVia ? `${statusWord} (${sentVia})` : statusWord;
+                      return `<button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', ${num})" class="px-2 py-1 rounded-lg border font-mono text-[10px] font-bold transition hover:scale-105 cursor-pointer ${stCls}" title="Stage ${num}: ${escapeHtml(st.subject)} (${escapeHtml(labelText)}${st.sentFrom ? ` — ${escapeHtml(st.sentFrom)}` : ''})">S${num}: ${escapeHtml(labelText)}</button>`;
                     })
                     .join('');
 

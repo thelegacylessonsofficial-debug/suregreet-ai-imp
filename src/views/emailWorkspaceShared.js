@@ -27,12 +27,27 @@ export function formatEstShort(isoStr) {
   }) + ' EST';
 }
 
-export function formatShortSenderHandle(sentFrom) {
+export function extractShortMailboxEmail(sentFrom) {
   if (!sentFrom) return '';
   const m = String(sentFrom).match(/<([^>]+)>/);
   const email = (m ? m[1] : String(sentFrom)).trim();
-  if (!email.includes('@')) return '';
+  return email.includes('@') ? email.toLowerCase() : '';
+}
+
+export function formatShortSenderHandle(sentFrom) {
+  const email = extractShortMailboxEmail(sentFrom);
+  if (!email) return '';
   return `${email.split('@')[0]}@`;
+}
+
+export function formatSenderMailboxBadgeHtml(sentFrom) {
+  const email = extractShortMailboxEmail(sentFrom);
+  if (!email) return '';
+  const isValue = email.startsWith('value@');
+  const palette = isValue
+    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+    : 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300';
+  return `<div class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold ${palette}">From: ${escapeHtml(email)}</div>`;
 }
 
 export function getStepTimelineText(p, stepNum) {
@@ -40,10 +55,7 @@ export function getStepTimelineText(p, stepNum) {
   if (!st) return '';
   if (st.status === 'sent') {
     const t = formatEstShort(st.sentAt || p.last_sent_at);
-    const via = formatShortSenderHandle(st.sentFrom);
-    if (t && via) return `Sent ${t} · via ${via}`;
-    if (t) return `Sent ${t}`;
-    return via ? `Dispatched · via ${via}` : 'Dispatched';
+    return t ? `Sent ${t}` : 'Dispatched';
   }
   if (st.status === 'skipped') return 'Skipped';
   const nextDueStep = getNextPendingStep(p.stages, p.current_step || 0);
@@ -466,12 +478,26 @@ export function renderEmailWorkspaceModalsAndScripts({
         return null;
       }
 
-      function formatClientSenderHandle(sentFrom) {
+      function extractClientMailboxEmail(sentFrom) {
         if (!sentFrom) return '';
         const m = String(sentFrom).match(/<([^>]+)>/);
         const email = (m ? m[1] : String(sentFrom)).trim();
-        if (!email.includes('@')) return '';
+        return email.indexOf('@') !== -1 ? email.toLowerCase() : '';
+      }
+
+      function formatClientSenderHandle(sentFrom) {
+        const email = extractClientMailboxEmail(sentFrom);
+        if (!email) return '';
         return email.split('@')[0] + '@';
+      }
+
+      function formatClientMailboxBadgeHtml(sentFrom) {
+        const email = extractClientMailboxEmail(sentFrom);
+        if (!email) return '';
+        const palette = email.startsWith('value@')
+          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+          : 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300';
+        return '<div class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold ' + palette + '">From: ' + escClient(email) + '</div>';
       }
 
       function getClientStepTimelineText(p, num) {
@@ -479,10 +505,7 @@ export function renderEmailWorkspaceModalsAndScripts({
         if (!st) return '';
         if (st.status === 'sent') {
           const t = formatClientEstShort(st.sentAt || p.last_sent_at);
-          const via = formatClientSenderHandle(st.sentFrom);
-          if (t && via) return 'Sent ' + t + ' · via ' + via;
-          if (t) return 'Sent ' + t;
-          return via ? ('Dispatched · via ' + via) : 'Dispatched';
+          return t ? ('Sent ' + t) : 'Dispatched';
         }
         if (st.status === 'skipped') return 'Skipped';
         const nextStep = getClientNextPendingStep(p.stages, p.current_step || 0);
@@ -641,7 +664,9 @@ export function renderEmailWorkspaceModalsAndScripts({
           stagesCell.innerHTML = '<div class="flex flex-wrap gap-1.5">' + [1, 2, 3, 4].map((num) => {
             const st = p.stages[String(num)];
             const cls = getStagePillCls(st.status, false);
-            return '<button type="button" onclick="openEmailWorkspace(\\'' + escClient(p.id) + '\\', ' + num + ')" class="px-2 py-1 rounded-lg border font-mono text-[10px] font-bold transition cursor-pointer ' + cls + '">S' + num + ': ' + statusDisplayLabel(st.status) + '</button>';
+            const sentVia = st.status === 'sent' ? formatClientSenderHandle(st.sentFrom) : '';
+            const pillWord = sentVia ? (statusDisplayLabel(st.status) + ' (' + sentVia + ')') : statusDisplayLabel(st.status);
+            return '<button type="button" onclick="openEmailWorkspace(\\'' + escClient(p.id) + '\\', ' + num + ')" class="px-2 py-1 rounded-lg border font-mono text-[10px] font-bold transition cursor-pointer ' + cls + '">S' + num + ': ' + escClient(pillWord) + '</button>';
           }).join('') + '</div>';
         }
 
@@ -680,7 +705,8 @@ export function renderEmailWorkspaceModalsAndScripts({
               : '<button type="button" onclick="quickVerifyStep(\\'' + escClient(p.id) + '\\', ' + num + ', \\'approve\\')" class="text-[10px] font-bold text-[var(--accent-emerald)] hover:underline cursor-pointer">Verify ✓</button>';
 
             const timelineText = getClientStepTimelineText(p, num);
-            cell.innerHTML = '<div class="space-y-1.5 min-w-[140px]">' +
+            const senderBadgeHtml = isSent ? formatClientMailboxBadgeHtml(st.sentFrom) : '';
+            cell.innerHTML = '<div class="space-y-1.5 min-w-[165px]">' +
               '<div class="flex items-center justify-between gap-1.5">' +
                 '<span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono border ' + cls + '">' + (isApproved ? '✓ Verified' : statusDisplayLabel(st.status)) + '</span>' +
                 '<div class="flex items-center gap-1.5">' +
@@ -688,8 +714,9 @@ export function renderEmailWorkspaceModalsAndScripts({
                   '<button type="button" onclick="openEmailWorkspace(\\'' + escClient(p.id) + '\\', ' + num + ')" class="text-[10px] text-[var(--accent-cyan)] hover:underline font-semibold cursor-pointer">Edit</button>' +
                 '</div>' +
               '</div>' +
-              '<p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[170px]" title="' + escClient(st.subject) + '">' + escClient(st.subject || '') + '</p>' +
-              '<p class="text-[10px] font-mono ' + (isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]') + ' truncate max-w-[195px]" title="' + escClient(timelineText + (st.sentFrom ? ' (' + st.sentFrom + ')' : '')) + '">' + escClient(timelineText) + '</p>' +
+              '<p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[185px]" title="' + escClient(st.subject) + '">' + escClient(st.subject || '') + '</p>' +
+              '<p class="text-[10px] font-mono ' + (isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]') + ' truncate max-w-[185px]" title="' + escClient(timelineText) + '">' + escClient(timelineText) + '</p>' +
+              senderBadgeHtml +
             '</div>';
           });
         }

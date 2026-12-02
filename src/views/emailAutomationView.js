@@ -11,6 +11,7 @@ import { computeInboxSendStats } from '../services/outreachService.js';
 import {
   enrichProspectsForView,
   escapeHtml,
+  formatSenderMailboxBadgeHtml,
   getStageBadgeClass,
   getStageStatusLabel,
   getStepTimelineText,
@@ -25,6 +26,7 @@ function renderStepCellHtml(p, stepNum) {
   const isApproved = st.status === 'approved';
   const statusText = isApproved ? '✓ Verified' : getStageStatusLabel(st.status);
   const timelineText = getStepTimelineText(p, stepNum);
+  const senderBadgeHtml = isSent ? formatSenderMailboxBadgeHtml(st.sentFrom) : '';
 
   const actionBtn = isSent
     ? `<span class="text-[10px] font-mono text-blue-300">Locked</span>`
@@ -34,7 +36,7 @@ function renderStepCellHtml(p, stepNum) {
 
   return `
     <td class="py-3.5 px-3 align-top border-l border-[var(--border-subtle)]/40" id="step-cell-${escapeHtml(p.id)}-${stepNum}">
-      <div class="space-y-1.5 min-w-[140px]">
+      <div class="space-y-1.5 min-w-[165px]">
         <div class="flex items-center justify-between gap-1.5">
           <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono border ${cls}">${statusText}</span>
           <div class="flex items-center gap-1.5">
@@ -42,12 +44,13 @@ function renderStepCellHtml(p, stepNum) {
             <button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', ${stepNum})" class="text-[10px] text-[var(--accent-cyan)] hover:underline font-semibold cursor-pointer">Edit</button>
           </div>
         </div>
-        <p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[170px]" title="${escapeHtml(st.subject)}">
+        <p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[185px]" title="${escapeHtml(st.subject)}">
           ${escapeHtml(st.subject || '')}
         </p>
-        <p class="text-[10px] font-mono ${isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]'} truncate max-w-[195px]" title="${escapeHtml(timelineText + (st.sentFrom ? ` (${st.sentFrom})` : ''))}">
+        <p class="text-[10px] font-mono ${isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]'} truncate max-w-[185px]" title="${escapeHtml(timelineText)}">
           ${escapeHtml(timelineText)}
         </p>
+        ${senderBadgeHtml}
       </div>
     </td>
   `;

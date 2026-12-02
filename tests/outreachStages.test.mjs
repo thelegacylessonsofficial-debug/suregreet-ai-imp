@@ -509,7 +509,7 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
     assert.match(autoHtml, /Verify All 4 ✓/);
     assert.match(autoHtml, /wsStageDelayInput/);
     assert.match(autoHtml, /Sent /);
-    assert.match(autoHtml, /via archit@/);
+    assert.match(autoHtml, /From: archit@suregreet\.com/);
     assert.match(autoHtml, /Inbox Split:/);
     assert.match(autoHtml, /\/suregreet-bimi-logo\.svg/);
     assert.match(autoHtml, /Next:/);
