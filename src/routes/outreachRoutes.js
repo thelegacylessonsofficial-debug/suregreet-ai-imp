@@ -425,8 +425,24 @@ export function createOutreachRouter(overrides = {}) {
 
   router.all('/mailer/verify', async (req, res) => {
     try {
-      const diagnostics = await deps.verifyMailerConnection();
-      res.json({ success: diagnostics.ready, ...diagnostics });
+      const requestedDomain = req.query?.domain ? String(req.query.domain).trim() : '';
+      const diagnostics = requestedDomain
+        ? await deps.verifyMailerConnection({ domain: requestedDomain })
+        : await deps.verifyMailerConnection();
+      const statusObj = diagnostics?.status || deps.getMailerStatus();
+      const resolvedSender = diagnostics?.resolvedSender || {
+        displayName: statusObj?.fromDisplayName || 'SureGreet AI',
+        sendingEmail: statusObj?.sendingEmail || null,
+        sendingEmails: statusObj?.sendingEmails || [],
+        formattedFrom: statusObj?.formattedFrom || statusObj?.currentSender || null,
+        activeTransport: statusObj?.activeTransport || 'none',
+        provider: statusObj?.provider || null,
+      };
+      res.json({
+        success: diagnostics.ready,
+        resolvedSender,
+        ...diagnostics,
+      });
     } catch (err) {
       res.status(500).json({ success: false, error: err.message });
     }

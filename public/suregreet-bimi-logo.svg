@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny-ps" width="512" height="512" viewBox="0 0 512 512">
+  <title>SureGreet AI</title>
+  <rect x="0" y="0" width="512" height="512" fill="#0B192C"/>
+  <circle cx="256" cy="256" r="184" fill="#0F233D" stroke="#1E3A5F" stroke-width="6"/>
+  <path fill="#10B981" d="M240 170 H164 L144 190 V232 L164 252 H214 V282 H146 V308 H222 L242 288 V246 L222 226 H172 V196 H240 Z"/>
+  <path fill="#F8FAFC" d="M366 170 H284 L264 190 V288 L284 308 H348 L368 288 V232 H316 V258 H340 V282 H292 V196 H366 Z"/>
+  <rect x="144" y="332" width="144" height="10" rx="5" fill="#10B981"/>
+  <rect x="298" y="332" width="70" height="10" rx="5" fill="#22D3EE"/>
+</svg>
