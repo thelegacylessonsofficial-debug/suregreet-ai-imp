@@ -380,18 +380,83 @@ export async function deleteProspect(idOrEmail) {
   return { success: true, deleted: res.data };
 }
 
-/**
- * Fetch all active prospects due for their next follow-up
- */
-export async function getDueProspects(limit = 10) {
-  const nowISO = new Date().toISOString();
-  const query = `/prospects?select=*&status=eq.active&next_due_at=lte.${encodeURIComponent(nowISO)}&current_step=lt.4&order=next_due_at.asc&limit=${Number(limit)}`;
-  const res = await supabaseFetch(query);
-  if (!res.ok) {
-    console.error('[OutreachService] Failed to fetch due prospects:', res.data);
-    return [];
+function isReadyDueProspect(p, expectedStep = null) {
+  if (!p || !isSendableEmail(p.email)) return false;
+  const stages = getProspectStages(p);
+  const nextStep = expectedStep || getNextPendingStep(stages, p.current_step || 0);
+  return Boolean(nextStep && stages[String(nextStep)]?.status === 'approved');
+}
+
+function autoArmFollowUpStages(stages, nowIso = new Date().toISOString()) {
+  const nextStages = { ...stages };
+  let autoArmedCount = 0;
+  for (const followStep of STAGE_NUMBERS) {
+    if (followStep <= 1) continue;
+    const k = String(followStep);
+    const st = nextStages[k];
+    // Automatically arm draft follow-up stages so starting Step 1 runs Steps 1-4 cleanly,
+    // while honoring explicit user Skips or manual Unverify holds (`manualDraftHold`).
+    if (st && st.status === 'draft' && !st.manualDraftHold) {
+      nextStages[k] = {
+        ...st,
+        status: 'approved',
+        approvedAt: st.approvedAt || nowIso,
+        updatedAt: nowIso,
+      };
+      autoArmedCount++;
+    }
   }
-  return res.data || [];
+  return { stages: nextStages, autoArmedCount };
+}
+
+/**
+ * Return epoch ms of the most recent sent email in Supabase (used for cross-restart anti-spam cooldown).
+ */
+export async function getMostRecentSendTimestamp({ supabaseFetchFn = supabaseFetch } = {}) {
+  const res = await supabaseFetchFn(
+    '/prospects?select=last_sent_at&last_sent_at=not.is.null&order=last_sent_at.desc&limit=1'
+  );
+  const iso = res?.ok && Array.isArray(res.data) ? res.data[0]?.last_sent_at : null;
+  if (!iso) return null;
+  const ts = new Date(iso).getTime();
+  return Number.isFinite(ts) ? ts : null;
+}
+
+/**
+ * Fetch active follow-ups currently due + verified Step-1 pending prospects ready for queue dispatch.
+ * Filters for verified sendable prospects so manually held drafts never starve ready rows.
+ */
+export async function getDueProspects(limit = 10, { supabaseFetchFn = supabaseFetch } = {}) {
+  const maxRows = Math.max(1, Number(limit) || 10);
+  const fetchWindow = Math.max(maxRows * 8, 50);
+  const nowISO = new Date().toISOString();
+  const activeQuery = `/prospects?select=*&status=eq.active&next_due_at=lte.${encodeURIComponent(nowISO)}&current_step=lt.4&order=next_due_at.asc,id.asc&limit=${fetchWindow}`;
+  const activeRes = await supabaseFetchFn(activeQuery);
+  if (!activeRes.ok) {
+    console.error('[OutreachService] Failed to fetch due active prospects:', activeRes.data);
+  }
+  const activeRows = (activeRes.ok && Array.isArray(activeRes.data) ? activeRes.data : []).filter((p) =>
+    isReadyDueProspect(p)
+  );
+
+  if (activeRows.length >= maxRows) {
+    return activeRows.slice(0, maxRows);
+  }
+
+  const pendingQuery = `/prospects?select=*&status=eq.pending&current_step=eq.0&order=qual_score.desc.nullslast,created_at.asc,id.asc&limit=${fetchWindow}`;
+  const pendingRes = await supabaseFetchFn(pendingQuery);
+  if (!pendingRes.ok) {
+    console.error('[OutreachService] Failed to fetch pending prospects:', pendingRes.data);
+    return activeRows;
+  }
+
+  const seenIds = new Set(activeRows.map((r) => String(r.id)));
+  const approvedPending = (Array.isArray(pendingRes.data) ? pendingRes.data : []).filter((p) => {
+    if (seenIds.has(String(p.id))) return false;
+    return isReadyDueProspect(p, 1);
+  });
+
+  return [...activeRows, ...approvedPending].slice(0, maxRows);
 }
 
 /**
@@ -619,17 +684,22 @@ export async function sendOutreachStep({
   }
 
   const nowIso = new Date().toISOString();
-  const nextStages = {
+  let nextStages = {
     ...stages,
     [String(step)]: {
       ...stageObj,
       status: 'sent',
+      manualDraftHold: false,
       sentAt: nowIso,
       sentFrom: emailRes.from || '',
       messageId: emailRes.messageId || messageId,
       updatedAt: nowIso,
     },
   };
+
+  if (step === 1) {
+    nextStages = autoArmFollowUpStages(nextStages, nowIso).stages;
+  }
 
   const nextPendingStep = getNextPendingStep(nextStages, step);
   const nextDelayDays = nextPendingStep ? nextStages[String(nextPendingStep)]?.delayDays : null;
@@ -752,7 +822,7 @@ export async function updateProspectContact(
 export async function updateProspectStage(
   prospectId,
   stepNumber,
-  { subject, body, context, delayDays, action = 'save' } = {},
+  { subject, body, context, delayDays, action = 'save', cascadeFollowUps = true } = {},
   { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
 ) {
   const step = Number(stepNumber);
@@ -782,16 +852,22 @@ export async function updateProspectStage(
   const contentChanged = nextSubject !== current.subject || nextBody !== current.body;
   let nextStatus = current.status;
   let approvedAt = current.approvedAt;
+  let manualDraftHold = Boolean(current.manualDraftHold);
 
   if (action === 'approve') {
     nextStatus = 'approved';
     approvedAt = new Date().toISOString();
+    manualDraftHold = false;
   } else if (action === 'unapprove' || (action === 'save' && contentChanged && current.status === 'approved')) {
     nextStatus = 'draft';
     approvedAt = null;
+    if (action === 'unapprove') {
+      manualDraftHold = true;
+    }
   } else if (action === 'skip') {
     nextStatus = 'skipped';
     approvedAt = null;
+    manualDraftHold = false;
   }
 
   const nextDelayDays =
@@ -803,7 +879,7 @@ export async function updateProspectStage(
   const delayChanged = nextDelayDays !== current.delayDays;
 
   const nowIso = new Date().toISOString();
-  const nextStages = {
+  let nextStages = {
     ...stages,
     [String(step)]: {
       ...current,
@@ -813,11 +889,19 @@ export async function updateProspectStage(
       delayDays: nextDelayDays,
       timing: formatDelayTimingLabel(step, nextDelayDays),
       status: nextStatus,
+      manualDraftHold,
       customized: Boolean(current.customized || contentChanged || delayChanged || nextContext !== current.context),
       approvedAt,
       updatedAt: nowIso,
     },
   };
+
+  let autoArmedCount = 0;
+  if (step === 1 && action === 'approve' && cascadeFollowUps) {
+    const armed = autoArmFollowUpStages(nextStages, nowIso);
+    nextStages = armed.stages;
+    autoArmedCount = armed.autoArmedCount;
+  }
 
   const qb = withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages);
   const nextPendingStep = getNextPendingStep(nextStages, prospect.current_step || 0);
@@ -842,6 +926,7 @@ export async function updateProspectStage(
   return {
     success: true,
     step,
+    autoArmedCount,
     stage: nextStages[String(step)],
     stages: nextStages,
     prospect: updated,
@@ -874,6 +959,7 @@ export async function approveAllUnsentStages(
     nextStages[key] = {
       ...st,
       status: 'approved',
+      manualDraftHold: false,
       approvedAt: nowIso,
       updatedAt: nowIso,
     };

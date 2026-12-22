@@ -15,6 +15,7 @@ import { formatSalutation } from '../src/templates/outreachTemplates.js';
 
 import {
   calculateNextDueAt,
+  getDueProspects,
   getLivePipelineSnapshot,
   getProspectDedupeIndex,
   getProspects,
@@ -29,6 +30,7 @@ import {
 } from '../src/services/outreachService.js';
 
 import { createOutreachRouter } from '../src/routes/outreachRoutes.js';
+import { isWithinSendingWindow, runOutreachQueueWorker } from '../src/cron/outreachCron.js';
 
 function createInMemoryStore(initialRows = []) {
   const rows = new Map(initialRows.map((r) => [String(r.id), structuredClone(r)]));
@@ -215,7 +217,7 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
   assert.equal(sentEmails.length, 0);
   assert.equal(telegramMsgs.length, 0);
 
-  // Approve Stage 1 -> Send succeeds, Stage 1 turns 'sent', Stage 2 stays 'draft' and still blocks!
+  // Approve Stage 1 -> auto-arms Stages 2-4, unless manually unverified (manualDraftHold still blocks)
   await updateProspectStage('p-lock', 1, { subject: 'Custom S1 Subj', body: 'Hey Josh,\n\nStage 1 custom body.\n\nBest,\nArchit', action: 'approve' }, deps);
   const beforeSendMs = Date.now();
   const ok1 = await sendOutreachStep({
@@ -230,7 +232,9 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
   assert.equal(sentEmails.length, 1);
   assert.equal(sentEmails[0].subject, 'Custom S1 Subj');
   assert.equal(ok1.stages['1'].status, 'sent');
-  assert.equal(ok1.stages['2'].status, 'draft');
+  assert.equal(ok1.stages['2'].status, 'approved');
+  assert.equal(ok1.stages['3'].status, 'approved');
+  assert.equal(ok1.stages['4'].status, 'approved');
   assert.ok(ok1.stages['1'].sentAt);
   assert.ok(ok1.stages['1'].messageId);
   assert.ok('sentFrom' in ok1.stages['1']);
@@ -242,6 +246,11 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
   assert.equal(telegramMsgs.length, 1);
   assert.match(telegramMsgs[0], /admin@jwsplumbing\.net/);
   assert.match(telegramMsgs[0], /Custom S1 Subj/);
+
+  // Explicit user Unverify hold on Stage 2 puts Stage 2 back in draft with manualDraftHold and blocks Step 2 send
+  const holdRes = await updateProspectStage('p-lock', 2, { action: 'unapprove' }, deps);
+  assert.equal(holdRes.stages['2'].status, 'draft');
+  assert.equal(holdRes.stages['2'].manualDraftHold, true);
 
   // Unapproved Stage 2 blocked even when prospect is active!
   const blocked2 = await sendOutreachStep({
@@ -659,5 +668,111 @@ test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 
     assert.equal(crmJson.prospects.length, totalMockRows);
   } finally {
     server.close();
+  }
+});
+
+test('starting Step 1 automates Steps 1-4 end-to-end, respects sending windows, skips held leads, and enforces DB cooldown', async () => {
+  assert.equal(isWithinSendingWindow('2026-12-22T11:15:00Z'), true);
+  assert.equal(isWithinSendingWindow('2026-12-22T22:45:00Z'), true);
+  assert.equal(isWithinSendingWindow('2026-12-22T10:45:00Z'), false);
+  assert.equal(isWithinSendingWindow('2026-12-23T01:45:00Z'), false);
+  assert.equal(isWithinSendingWindow('2026-12-26T17:00:00Z'), false);
+
+  const store = createInMemoryStore([
+    {
+      id: 'held-active',
+      clinic_name: 'Held Lead',
+      doctor_name: 'Pat',
+      email: 'pat@heldlead.com',
+      status: 'active',
+      current_step: 1,
+      next_due_at: '2026-12-20T12:00:00Z',
+      qual_breakdown: {
+        email_stages: {
+          1: { status: 'sent' },
+          2: { status: 'draft', manualDraftHold: true, subject: 'S2', body: 'Hey Pat,\n\nTest follow up.' },
+          3: { status: 'approved', subject: 'S3', body: 'Hey Pat,\n\nTest value.' },
+          4: { status: 'approved', subject: 'S4', body: 'Hey Pat,\n\nTest close.' },
+        },
+      },
+    },
+    {
+      id: 'seq-1',
+      clinic_name: 'Keller Heating and Air',
+      doctor_name: 'Glenn Keller',
+      email: 'glenn@kellerheatingandair.com',
+      status: 'pending',
+      current_step: 0,
+      next_due_at: null,
+      qual_breakdown: {},
+    },
+  ]);
+
+  const deps = { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect };
+  const s1Res = await updateProspectStage('seq-1', 1, { action: 'approve' }, deps);
+  assert.equal(s1Res.autoArmedCount, 3);
+  assert.equal(s1Res.stages['2'].status, 'approved');
+  assert.equal(s1Res.stages['3'].status, 'approved');
+  assert.equal(s1Res.stages['4'].status, 'approved');
+
+  await updateProspectStage('seq-1', 3, { action: 'unapprove' }, deps);
+  await updateProspectStage('seq-1', 1, { action: 'approve' }, deps);
+  assert.equal((await store.getProspectById('seq-1')).qual_breakdown.email_stages['3'].status, 'draft');
+  await updateProspectStage('seq-1', 3, { action: 'approve' }, deps);
+
+  const cooldownRes = await runOutreachQueueWorker({
+    force: false,
+    _deps: {
+      now: '2026-12-22T15:00:00Z',
+      getLastSentAtFn: async () => Date.now() - 60_000,
+    },
+  });
+  assert.equal(cooldownRes.status, 'cooldown_active');
+
+  const fetchSim = async (endpoint) => {
+    if (endpoint.includes('status=eq.active')) {
+      return {
+        ok: true,
+        data: [...store.rows.values()].filter((r) => r.status === 'active' && (!r.next_due_at || new Date(r.next_due_at) <= new Date())),
+      };
+    }
+    return { ok: true, data: [...store.rows.values()].filter((r) => r.status === 'pending') };
+  };
+
+  for (const expectedStep of [1, 2, 3, 4]) {
+    const due = await getDueProspects(1, { supabaseFetchFn: fetchSim });
+    assert.equal(due.length, 1);
+    assert.equal(due[0].id, 'seq-1');
+
+    const tick = await runOutreachQueueWorker({
+      force: false,
+      _deps: {
+        now: '2026-12-22T15:00:00Z',
+        skipCooldown: true,
+        getDueProspectsFn: async () => due,
+        sendOutreachStepFn: ({ prospectId, stepNumber }) =>
+          sendOutreachStep({
+            prospectId,
+            stepNumber,
+            prospectOverride: store.rows.get(String(prospectId)),
+            getProspectsFn: store.getProspects,
+            sendEmailFn: async (p) => ({ success: true, messageId: p.messageId, from: '"Archit — SureGreet" <archit@suregreet.com>', provider: 'mock' }),
+            updateProspectFn: store.updateProspect,
+            sendTelegramFn: async () => ({ ok: true }),
+          }),
+      },
+    });
+    assert.equal(tick.processedCount, 1);
+    assert.equal(tick.results[0].step, expectedStep);
+
+    const row = store.rows.get('seq-1');
+    if (expectedStep < 4) {
+      assert.equal(row.status, 'active');
+      assert.ok(row.next_due_at);
+      row.next_due_at = new Date(Date.now() - 1000).toISOString();
+    } else {
+      assert.equal(row.status, 'completed');
+      assert.equal(row.next_due_at, null);
+    }
   }
 });

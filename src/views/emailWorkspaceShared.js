@@ -758,7 +758,7 @@ export function renderEmailWorkspaceModalsAndScripts({
           if (activeProspectId === p.id && !document.getElementById('emailWorkspaceModal')?.classList.contains('hidden')) {
             renderWorkspaceModal();
           }
-          showToast(action === 'approve' ? 'Step Verified' : 'Moved to Pending', (p.clinic_name || 'Prospect') + ' • Step ' + stepNum, 'success');
+          showToast(action === 'approve' ? (data.autoArmedCount > 0 ? 'Steps 1-4 Automated!' : 'Step Verified') : 'Moved to Pending', (p.clinic_name || 'Prospect') + (data.autoArmedCount > 0 ? ' • Full 4-Step Sequence Armed' : ' • Step ' + stepNum), 'success');
         } catch (e) {
           showToast('Error', e.message, 'error');
         }
