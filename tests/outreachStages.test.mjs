@@ -15,6 +15,9 @@ import { formatSalutation } from '../src/templates/outreachTemplates.js';
 
 import {
   calculateNextDueAt,
+  getLivePipelineSnapshot,
+  getProspectDedupeIndex,
+  getProspects,
   computeInboxSendStats,
   renderStepContent,
   selectBalancedFromForStep,
@@ -583,4 +586,78 @@ test('inbox load balancing picks least-used mailbox for Step 1 and pins Steps 2-
     configuredInboxes: inboxes,
   });
   assert.equal(pinnedStep2From, '"Archit — SureGreet" <archit@suregreet.com>');
+});
+
+test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 caps via pagination', async () => {
+  const totalMockRows = 2350;
+  const dataset = Array.from({ length: totalMockRows }, (_, idx) => ({
+    id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+    clinic_name: `Shop ${idx + 1}`,
+    doctor_name: `Owner ${idx + 1}`,
+    email: `owner${idx + 1}@example-shop.com`,
+    city: 'Franklin, TN',
+    niche: idx % 2 === 0 ? 'hvac' : 'plumbing',
+    status: idx < 300 ? 'pending' : 'active',
+    current_step: idx < 300 ? 0 : 1,
+    qual_breakdown: {},
+  }));
+
+  const seenQueries = [];
+  const mockSupabaseFetch = async (endpoint) => {
+    seenQueries.push(endpoint);
+    const qs = new URLSearchParams(endpoint.split('?')[1] || '');
+    const statusEq = qs.get('status');
+    const limitVal = Number(qs.get('limit') || 1000);
+    const offsetVal = Number(qs.get('offset') || 0);
+    let filtered = dataset;
+    if (statusEq && statusEq.startsWith('eq.')) {
+      const target = statusEq.slice(3);
+      filtered = dataset.filter((r) => r.status === target);
+    }
+    return { ok: true, status: 200, data: filtered.slice(offsetVal, offsetVal + limitVal) };
+  };
+
+  const allRows = await getProspects({ supabaseFetchFn: mockSupabaseFetch });
+  assert.equal(allRows.length, totalMockRows);
+  assert.equal(seenQueries.length, 3);
+  assert.ok(seenQueries[0].includes('order=created_at.desc,id.desc'));
+  assert.ok(seenQueries[1].includes('offset=1000'));
+  assert.ok(seenQueries[2].includes('offset=2000'));
+
+  const pendingRows = await getProspects({ status: 'pending', supabaseFetchFn: mockSupabaseFetch });
+  assert.equal(pendingRows.length, 300);
+
+  const limitedRows = await getProspects({ limit: 50, supabaseFetchFn: mockSupabaseFetch });
+  assert.equal(limitedRows.length, 50);
+
+  const dedupeMap = await getProspectDedupeIndex(null, { supabaseFetchFn: mockSupabaseFetch });
+  assert.equal(dedupeMap.size, totalMockRows);
+
+  const snapshot = await getLivePipelineSnapshot({ supabaseFetchFn: mockSupabaseFetch });
+  assert.equal(snapshot.totalLeads, totalMockRows);
+  assert.equal(snapshot.pendingLeads, 300);
+  assert.equal(snapshot.activeLeads, totalMockRows - 300);
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/outreach',
+    createOutreachRouter({
+      getProspects: ({ status, limit } = {}) => getProspects({ status, limit, supabaseFetchFn: mockSupabaseFetch }),
+      getMailerStatus: () => ({ configured: true, sendingEmails: ['archit@suregreet.com'], activeInboxes: [] }),
+    })
+  );
+  const server = app.listen(0);
+  const port = server.address().port;
+  try {
+    const autoJson = await fetch(`http://127.0.0.1:${port}/outreach/automation?format=json`).then((r) => r.json());
+    assert.equal(autoJson.count, totalMockRows);
+    assert.equal(autoJson.prospects.length, totalMockRows);
+
+    const crmJson = await fetch(`http://127.0.0.1:${port}/outreach/prospects?format=json`).then((r) => r.json());
+    assert.equal(crmJson.count, totalMockRows);
+    assert.equal(crmJson.prospects.length, totalMockRows);
+  } finally {
+    server.close();
+  }
 });

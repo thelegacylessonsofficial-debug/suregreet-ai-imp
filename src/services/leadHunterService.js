@@ -895,7 +895,7 @@ async function executeHuntPipeline({ city, niche, query, limit, minScore, notify
 
   let existingEmailMap = null;
   try {
-    existingEmailMap = await getProspectDedupeIndex(1000);
+    existingEmailMap = await getProspectDedupeIndex();
   } catch (e) {
     console.warn('[LeadHunter] Dedupe preload warning:', e.message);
   }

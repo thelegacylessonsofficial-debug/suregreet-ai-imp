@@ -149,37 +149,72 @@ export function calculateNextDueAt(currentStep, baseDate = new Date(), customDel
   return dt.toUTC().toISO();
 }
 
+const SUPABASE_PAGE_SIZE = 1000;
+
 /**
- * Fetch all prospects from Supabase
+ * Fetch all matching rows from Supabase PostgREST using deterministic pagination.
+ * Bypasses Supabase's default 1,000-row API response cap when maxRows is omitted/null.
  */
-export async function getProspects({ status, limit = 100 } = {}) {
-  let query = '/prospects?select=*&order=created_at.desc';
-  if (status) {
-    query += `&status=eq.${encodeURIComponent(status)}`;
-  }
-  if (limit) {
-    query += `&limit=${Number(limit)}`;
+async function fetchAllProspectPages(
+  baseQuery,
+  { maxRows = null, supabaseFetchFn = supabaseFetch, label = 'prospects' } = {}
+) {
+  const parsedMax =
+    maxRows === null || maxRows === undefined || maxRows === '' ? NaN : Number(maxRows);
+  const finiteMax =
+    Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : null;
+  const collected = [];
+  let offset = 0;
+
+  while (true) {
+    const remaining = finiteMax !== null ? finiteMax - collected.length : SUPABASE_PAGE_SIZE;
+    if (remaining <= 0) break;
+
+    const batchLimit = Math.min(SUPABASE_PAGE_SIZE, remaining);
+    const res = await supabaseFetchFn(`${baseQuery}&limit=${batchLimit}&offset=${offset}`);
+    if (!res.ok) {
+      console.error(`[OutreachService] Failed to fetch ${label}:`, res.data);
+      return collected;
+    }
+
+    const batch = Array.isArray(res.data) ? res.data : [];
+    collected.push(...batch);
+
+    if (batch.length < batchLimit) {
+      break;
+    }
+    offset += batch.length;
   }
 
-  const res = await supabaseFetch(query);
-  if (!res.ok) {
-    console.error('[OutreachService] Failed to fetch prospects:', res.data);
-    return [];
+  return finiteMax !== null ? collected.slice(0, finiteMax) : collected;
+}
+
+/**
+ * Fetch prospects from Supabase (unlimited by default, paginated in 1,000-row chunks)
+ */
+export async function getProspects({ status, limit = null, supabaseFetchFn = supabaseFetch } = {}) {
+  let baseQuery = '/prospects?select=*&order=created_at.desc,id.desc';
+  if (status) {
+    baseQuery += `&status=eq.${encodeURIComponent(status)}`;
   }
-  return res.data || [];
+  return fetchAllProspectPages(baseQuery, {
+    maxRows: limit,
+    supabaseFetchFn,
+    label: 'prospects',
+  });
 }
 
 /**
  * Lightweight deduplication index for Lead Hunter (avoids loading heavy prompt/HTML blobs into heap)
  */
-export async function getProspectDedupeIndex(limit = 1000) {
-  const query = `/prospects?select=id,email,specific_observation,phone,website_url,qual_score&limit=${Number(limit)}`;
-  const res = await supabaseFetch(query);
+export async function getProspectDedupeIndex(limit = null, { supabaseFetchFn = supabaseFetch } = {}) {
+  const rows = await fetchAllProspectPages(
+    '/prospects?select=id,email,specific_observation,phone,website_url,qual_score&order=created_at.desc,id.desc',
+    { maxRows: limit, supabaseFetchFn, label: 'dedupe index' }
+  );
   const map = new Map();
-  if (res.ok && Array.isArray(res.data)) {
-    for (const p of res.data) {
-      if (p.email) map.set(p.email.toLowerCase().trim(), p);
-    }
+  for (const p of rows) {
+    if (p.email) map.set(p.email.toLowerCase().trim(), p);
   }
   return map;
 }
@@ -948,12 +983,12 @@ export async function activateProspect(idOrEmail) {
 /**
  * Computes real-time pipeline counts & HVAC study call targets from Supabase.
  */
-export async function getLivePipelineSnapshot() {
+export async function getLivePipelineSnapshot({ supabaseFetchFn = supabaseFetch } = {}) {
   try {
-    const res = await supabaseFetch(
-      '/prospects?select=id,clinic_name,doctor_name,city,phone,niche,status,current_step,last_sent_at&order=created_at.desc&limit=500'
+    const rows = await fetchAllProspectPages(
+      '/prospects?select=id,clinic_name,doctor_name,city,phone,niche,status,current_step,last_sent_at&order=created_at.desc,id.desc',
+      { supabaseFetchFn, label: 'pipeline snapshot' }
     );
-    const rows = res.ok && Array.isArray(res.data) ? res.data : [];
     const hvacRows = rows.filter((r) => r.niche === 'hvac');
     const hvacWithPhoneList = hvacRows.filter((r) => r.phone && String(r.phone).trim());
     return {

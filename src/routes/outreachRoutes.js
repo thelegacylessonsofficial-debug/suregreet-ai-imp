@@ -380,7 +380,7 @@ export function createOutreachRouter(overrides = {}) {
   // Clean + Legacy Google Sheet Export Routes
   router.get(['/export-tsv', '/harvey/export-tsv'], async (req, res) => {
     try {
-      const allProspects = await deps.getProspects({ limit: 500 });
+      const allProspects = await deps.getProspects({});
       const tradeProspects = allProspects.filter((p) => p.niche !== 'medspa');
       const tsv = deps.formatProspectsTsv(tradeProspects);
       res.setHeader('Content-Type', 'text/tab-separated-values; charset=utf-8');
@@ -393,7 +393,7 @@ export function createOutreachRouter(overrides = {}) {
 
   router.get(['/export-csv', '/harvey/export-csv'], async (req, res) => {
     try {
-      const allProspects = await deps.getProspects({ limit: 500 });
+      const allProspects = await deps.getProspects({});
       const tradeProspects = allProspects.filter((p) => p.niche !== 'medspa');
       const csv = deps.formatProspectsCsv(tradeProspects);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -406,7 +406,7 @@ export function createOutreachRouter(overrides = {}) {
 
   router.post('/sync-sheets', async (req, res) => {
     try {
-      const allProspects = await deps.getProspects({ limit: 500 });
+      const allProspects = await deps.getProspects({});
       const result = await deps.syncAllProspectsToSheet(allProspects);
       res.json(result);
     } catch (err) {
