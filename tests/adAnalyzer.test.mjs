@@ -8,6 +8,8 @@ import {
   buildMetaAdLibraryUrl,
   buildScraperRequest,
   callGeminiJson,
+  callLlmJson,
+  callOpenAiJson,
   fetchInlineImagePart,
   fetchLandingPageSnippet,
   isSafePublicExternalUrl,
@@ -342,6 +344,60 @@ test('callGeminiJson falls back on 429/404 to verified fallback model', async ()
   assert.equal(result.modelUsed, 'gemini-3-flash-preview');
   assert.equal(result.parsed.executive_summary, 'Ready');
   assert.equal(seenModels.length, 2);
+});
+
+test('callOpenAiJson converts inlineData images, falls back on 429, and callLlmJson prefers OpenAI', async () => {
+  const seenBodies = [];
+  const mockFetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    seenBodies.push({ url, body });
+    if (body.model === 'gpt-4o') {
+      return { ok: false, status: 429, text: async () => 'rate limited' };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [{ message: { content: '{"verdict":"PROVEN_CONTROL"}' } }],
+        usage: { prompt_tokens: 120, completion_tokens: 45 },
+      }),
+    };
+  };
+
+  const openAiRes = await callOpenAiJson(
+    {
+      model: 'gpt-4o',
+      fallbackModel: 'gpt-4o-mini',
+      systemPrompt: 'sys',
+      parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: 'QUJD' } },
+        { text: 'Audit this ad' },
+      ],
+    },
+    { fetchImpl: mockFetch, openaiApiKey: 'sk-test-key' }
+  );
+  assert.equal(openAiRes.modelUsed, 'gpt-4o-mini');
+  assert.equal(openAiRes.parsed.verdict, 'PROVEN_CONTROL');
+  assert.equal(openAiRes.usage.promptTokenCount, 120);
+  assert.equal(seenBodies[0].body.messages[1].content[0].type, 'image_url');
+  assert.equal(seenBodies[0].body.messages[1].content[0].image_url.url, 'data:image/jpeg;base64,QUJD');
+
+  const routed = await callLlmJson(
+    { role: 'auditor', systemPrompt: 'sys', parts: [{ text: 'hello' }] },
+    {
+      fetchImpl: mockFetch,
+      cfg: {
+        llmProvider: 'auto',
+        openaiApiKey: 'sk-test-key',
+        openaiAuditorModel: 'gpt-4o-mini',
+        openaiStrategistModel: 'gpt-4o',
+        openaiFallbackModel: 'gpt-4o-mini',
+        geminiApiKey: 'gem-fallback-key',
+      },
+    }
+  );
+  assert.equal(routed.provider, 'openai');
+  assert.equal(routed.modelUsed, 'gpt-4o-mini');
 });
 
 test('POST /api/ad-analyzer-run is auth-protected and runs raw_ads[] end-to-end without calling Apify', async () => {

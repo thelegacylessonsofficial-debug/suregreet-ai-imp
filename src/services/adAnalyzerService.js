@@ -55,6 +55,11 @@ export function getAdAnalyzerRuntimeConfig() {
       process.env.AD_ANALYZER_SUPABASE_SERVICE_ROLE_KEY ||
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
       '',
+    llmProvider: String(process.env.LLM_PROVIDER || 'auto').trim().toLowerCase(),
+    openaiApiKey: process.env.OPENAI_API_KEY || '',
+    openaiAuditorModel: process.env.OPENAI_AUDITOR_MODEL || 'gpt-4o-mini',
+    openaiStrategistModel: process.env.OPENAI_STRATEGIST_MODEL || 'gpt-4o',
+    openaiFallbackModel: process.env.OPENAI_FALLBACK_MODEL || 'gpt-4o-mini',
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     auditorModel: process.env.GEMINI_AUDITOR_MODEL || 'gemini-3.5-flash-lite',
     strategistModel: process.env.GEMINI_STRATEGIST_MODEL || 'gemini-helium',
@@ -63,6 +68,12 @@ export function getAdAnalyzerRuntimeConfig() {
     apifyToken: process.env.APIFY_API_TOKEN || process.env.SCRAPER_API_KEY || '',
     scraperApiUrl: process.env.SCRAPER_API_URL || DEFAULT_APIFY_ACTOR_URL,
   };
+}
+
+export function hasValidSecret(value) {
+  if (!value || typeof value !== 'string') return false;
+  const v = value.trim();
+  return Boolean(v && !v.startsWith('paste_') && !v.startsWith('your_'));
 }
 
 let cachedClientKey = '';
@@ -428,11 +439,162 @@ export async function callGeminiJson(
   throw lastErr || new Error('Gemini call failed.');
 }
 
+function toOpenAiContentParts(parts = []) {
+  return parts
+    .map((p) => {
+      if (p?.inlineData?.data && p?.inlineData?.mimeType) {
+        return {
+          type: 'image_url',
+          image_url: {
+            url: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`,
+          },
+        };
+      }
+      if (p?.text) {
+        return { type: 'text', text: String(p.text) };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+export async function callOpenAiJson(
+  { model, fallbackModel, systemPrompt, parts, temperature = 0.2, timeoutMs = 45000 },
+  { fetchImpl = fetch, openaiApiKey = getAdAnalyzerRuntimeConfig().openaiApiKey } = {}
+) {
+  if (!hasValidSecret(openaiApiKey)) {
+    throw new AdAnalyzerConfigError('OPENAI_API_KEY is missing in .env.');
+  }
+
+  const modelsToTry = [model, fallbackModel].filter(
+    (m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx
+  );
+  const contentParts = toOpenAiContentParts(parts);
+
+  let lastErr = null;
+  for (const activeModel of modelsToTry) {
+    let res;
+    try {
+      res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openaiApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: activeModel,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: contentParts.length === 1 && contentParts[0].type === 'text'
+                ? contentParts[0].text
+                : contentParts,
+            },
+          ],
+          response_format: { type: 'json_object' },
+          temperature,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (fetchErr) {
+      lastErr = fetchErr instanceof Error ? fetchErr : new Error(String(fetchErr));
+      if (activeModel !== modelsToTry[modelsToTry.length - 1]) {
+        continue;
+      }
+      throw lastErr;
+    }
+
+    if (res.ok) {
+      const data = await res.json();
+      const rawText = String(data.choices?.[0]?.message?.content || '{}')
+        .replace(/^```json\s*|```$/g, '')
+        .trim();
+      const usage = data.usage || {};
+      return {
+        parsed: JSON.parse(rawText),
+        usage: {
+          promptTokenCount: Number(usage.prompt_tokens || 0),
+          candidatesTokenCount: Number(usage.completion_tokens || 0),
+          thoughtsTokenCount: 0,
+        },
+        modelUsed: activeModel,
+        provider: 'openai',
+      };
+    }
+
+    const errBody = await res.text();
+    lastErr = new Error(`OpenAI (${activeModel}) HTTP ${res.status}: ${errBody.slice(0, 220)}`);
+    if (![404, 429, 503].includes(res.status)) {
+      throw lastErr;
+    }
+  }
+
+  throw lastErr || new Error('OpenAI call failed.');
+}
+
+export async function callLlmJson(
+  { role = 'auditor', systemPrompt, parts, temperature = 0.2, timeoutMs = 45000 },
+  { fetchImpl = fetch, cfg = getAdAnalyzerRuntimeConfig() } = {}
+) {
+  const provider = String(cfg.llmProvider || 'auto').toLowerCase();
+  const canOpenAi = hasValidSecret(cfg.openaiApiKey);
+  const canGemini = hasValidSecret(cfg.geminiApiKey);
+
+  const tryOpenAiFirst = provider === 'openai' || (provider !== 'gemini' && canOpenAi);
+  if (tryOpenAiFirst && canOpenAi) {
+    try {
+      return await callOpenAiJson(
+        {
+          model: role === 'strategist' ? cfg.openaiStrategistModel : cfg.openaiAuditorModel,
+          fallbackModel: cfg.openaiFallbackModel || 'gpt-4o-mini',
+          systemPrompt,
+          parts,
+          temperature,
+          timeoutMs,
+        },
+        { fetchImpl, openaiApiKey: cfg.openaiApiKey }
+      );
+    } catch (openAiErr) {
+      if (canGemini && provider !== 'openai') {
+        return await callGeminiJson(
+          {
+            model: role === 'strategist' ? cfg.strategistModel : cfg.auditorModel,
+            fallbackModel: cfg.strategistFallbackModel,
+            systemPrompt,
+            parts,
+            temperature,
+            timeoutMs,
+          },
+          { fetchImpl, geminiApiKey: cfg.geminiApiKey }
+        );
+      }
+      throw openAiErr;
+    }
+  }
+
+  if (canGemini) {
+    return await callGeminiJson(
+      {
+        model: role === 'strategist' ? cfg.strategistModel : cfg.auditorModel,
+        fallbackModel: cfg.strategistFallbackModel,
+        systemPrompt,
+        parts,
+        temperature,
+        timeoutMs,
+      },
+      { fetchImpl, geminiApiKey: cfg.geminiApiKey }
+    );
+  }
+
+  throw new AdAnalyzerConfigError('Neither OPENAI_API_KEY nor GEMINI_API_KEY is configured in .env.');
+}
+
 export async function auditSingleAd(ad, defaultNiche, deps = {}) {
   const supabase = deps.supabase || getSupabaseAdminClient();
   const cfg = deps.cfg || getAdAnalyzerRuntimeConfig();
   const fetchImpl = deps.fetchImpl || fetch;
-  const geminiCaller = deps.callGeminiJson || callGeminiJson;
+  const llmCaller = deps.callGeminiJson || deps.callLlmJson || callLlmJson;
   const startedAt = Date.now();
 
   try {
@@ -457,8 +619,9 @@ export async function auditSingleAd(ad, defaultNiche, deps = {}) {
       ].join('\n'),
     });
 
-    const { parsed, usage } = await geminiCaller(
+    const { parsed, usage } = await llmCaller(
       {
+        role: 'auditor',
         model: cfg.auditorModel,
         fallbackModel: cfg.strategistFallbackModel,
         systemPrompt: AUDITOR_SYSTEM_PROMPT,
@@ -466,7 +629,7 @@ export async function auditSingleAd(ad, defaultNiche, deps = {}) {
         temperature: 0.2,
         timeoutMs: 35000,
       },
-      { fetchImpl, geminiApiKey: cfg.geminiApiKey }
+      { fetchImpl, cfg, geminiApiKey: cfg.geminiApiKey, openaiApiKey: cfg.openaiApiKey }
     );
 
     const scores = parsed.scores || {};
@@ -626,8 +789,10 @@ export async function processAnalysisRun(
       takeaway: a.media_buyer_takeaway,
     }));
 
-    const { parsed: battlecard, usage } = await geminiCaller(
+    const llmCaller = deps.callGeminiJson || deps.callLlmJson || callLlmJson;
+    const { parsed: battlecard, usage } = await llmCaller(
       {
+        role: 'strategist',
         model: cfg.strategistModel,
         fallbackModel: cfg.strategistFallbackModel,
         systemPrompt: STRATEGIST_SYSTEM_PROMPT,
@@ -639,7 +804,7 @@ export async function processAnalysisRun(
         temperature: 0.3,
         timeoutMs: 60000,
       },
-      { fetchImpl, geminiApiKey: cfg.geminiApiKey }
+      { fetchImpl, cfg, geminiApiKey: cfg.geminiApiKey, openaiApiKey: cfg.openaiApiKey }
     );
 
     const stratCost = Number(

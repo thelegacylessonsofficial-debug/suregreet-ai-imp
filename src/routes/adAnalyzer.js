@@ -5,6 +5,7 @@ import {
   clampInt,
   getAdAnalyzerRuntimeConfig,
   getSupabaseAdminClient,
+  hasValidSecret,
   isSafePublicExternalUrl,
   normalizeNiche,
   processAnalysisRun,
@@ -59,8 +60,10 @@ export function createAdAnalyzerRouter(overrides = {}) {
       }
 
       const cfg = deps.getConfig();
-      if (!cfg.geminiApiKey || cfg.geminiApiKey.startsWith('paste_') || cfg.geminiApiKey.startsWith('your_')) {
-        return res.status(503).json({ error: 'GEMINI_API_KEY is missing in .env.' });
+      if (!hasValidSecret(cfg.openaiApiKey) && !hasValidSecret(cfg.geminiApiKey)) {
+        return res.status(503).json({
+          error: 'Neither OPENAI_API_KEY nor GEMINI_API_KEY is configured in .env.',
+        });
       }
       if (!Array.isArray(rawAds) && /api\.apify\.com/i.test(cfg.scraperApiUrl) && !cfg.apifyToken) {
         return res.status(503).json({ error: 'APIFY_API_TOKEN is missing in .env and no raw_ads[] payload was provided.' });
