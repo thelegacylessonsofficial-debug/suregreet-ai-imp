@@ -45,6 +45,8 @@ export function renderPipelineDashboardHtml({
     active: activeCount,
     replied: enrichedList.filter((p) => p.status === 'replied').length,
     meeting_booked: enrichedList.filter((p) => p.status === 'meeting_booked').length,
+    completed: enrichedList.filter((p) => p.status === 'completed').length,
+    unsubscribed: enrichedList.filter((p) => p.status === 'unsubscribed').length,
   };
 
   const keyQuery = authKey ? `?key=${encodeURIComponent(authKey)}` : '';
@@ -87,55 +89,57 @@ export function renderPipelineDashboardHtml({
         </div>
       </div>
 
-      <!-- Clean Action & Email Connection Bar -->
-      <div class="bg-[var(--bg-card)] border border-[var(--border-subtle)] border-l-4 border-l-emerald-500 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xl">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-[var(--accent-emerald)] shrink-0">
-            ${getSvgIcon('mail', 'w-5 h-5')}
-          </div>
-          <div>
-            <div class="flex items-center gap-2 flex-wrap">
-              <h3 class="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">Outbound Pipeline CRM</h3>
-              <button type="button" onclick="openEmailSetupModal()" class="text-[10px] px-2 py-0.5 rounded font-mono font-bold inline-flex items-center gap-1 cursor-pointer transition border ${
-                mailerState.port443Ready
-                  ? 'bg-emerald-500/10 text-[var(--accent-emerald)] border-emerald-500/25 hover:bg-emerald-500/20'
-                  : 'bg-amber-500/10 text-amber-500 border-amber-500/30 hover:bg-amber-500/20'
-              }" title="Inspect email delivery status &amp; send test">
-                ${getSvgIcon(mailerState.port443Ready ? 'checkCircle' : 'alertTriangle', 'w-3 h-3')}
-                <span>${mailerState.port443Ready ? escapeHtml(mailerState.provider || 'Connected') : 'Email Setup Required'}</span>
-              </button>
+      <!-- Clean 2-Tier Action & Email Connection Bar (Zero Horizontal Clipping) -->
+      <div class="bg-[var(--bg-card)] border border-[var(--border-subtle)] border-l-4 border-l-emerald-500 rounded-2xl p-4 flex flex-col gap-3.5 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-[var(--accent-emerald)] shrink-0">
+              ${getSvgIcon('mail', 'w-5 h-5')}
             </div>
-            <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Sender: <span class="font-mono text-[var(--text-primary)]">${escapeHtml(mailerState.currentSender || ownerEmail)}</span> • Manage calls, scoring &amp; open the <a href="/outreach/automation${keyQuery}" class="text-[var(--accent-cyan)] hover:underline font-semibold">Email Automation</a> matrix.
-            </p>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <h3 class="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider whitespace-nowrap">Outbound Pipeline CRM</h3>
+                <button type="button" onclick="openEmailSetupModal()" class="text-[10px] px-2 py-0.5 rounded font-mono font-bold inline-flex items-center gap-1 cursor-pointer transition border whitespace-nowrap ${
+                  mailerState.port443Ready
+                    ? 'bg-emerald-500/10 text-[var(--accent-emerald)] border-emerald-500/25 hover:bg-emerald-500/20'
+                    : 'bg-amber-500/10 text-amber-500 border-amber-500/30 hover:bg-amber-500/20'
+                }" title="Inspect email delivery status &amp; send test">
+                  ${getSvgIcon(mailerState.port443Ready ? 'checkCircle' : 'alertTriangle', 'w-3 h-3 shrink-0')}
+                  <span>${mailerState.port443Ready ? escapeHtml(mailerState.provider || 'Connected') : 'Email Setup Required'}</span>
+                </button>
+              </div>
+              <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                Sender: <span class="font-mono text-[var(--text-primary)]">${escapeHtml(mailerState.currentSender || ownerEmail)}</span> • Manage calls, scoring &amp; open the <a href="/outreach/automation${keyQuery}" class="text-[var(--accent-cyan)] hover:underline font-semibold">Email Automation</a> matrix.
+              </p>
+            </div>
           </div>
-        </div>
-
-        <div class="flex items-center gap-2 shrink-0 flex-wrap">
-          <a href="/outreach/automation${keyQuery}" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-[var(--accent-cyan)] border border-cyan-500/35 font-bold text-xs transition flex items-center gap-1.5">
-            ${getSvgIcon('mail', 'w-3.5 h-3.5')}
-            <span>Email Automation Matrix</span>
-          </a>
-          <button type="button" onclick="openAddProspectModal()" class="px-3.5 py-2 rounded-xl bg-[var(--accent-emerald)] hover:opacity-90 text-black font-extrabold text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer">
-            ${getSvgIcon('plus', 'w-3.5 h-3.5')}
-            <span>Add Prospect</span>
-          </button>
-          <button type="button" onclick="triggerOutreachWorker(true)" id="btnTriggerWorker" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer">
-            ${getSvgIcon('play', 'w-3.5 h-3.5 text-cyan-400')}
-            <span>Send Verified Queue</span>
-          </button>
-          <button type="button" onclick="copySheetsTsv()" id="btnCopySheets" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer">
-            ${getSvgIcon('copy', 'w-3.5 h-3.5 text-emerald-400')}
-            <span>Copy Sheet TSV</span>
-          </button>
-          <a href="/outreach/export-csv" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition flex items-center gap-1.5">
-            ${getSvgIcon('download', 'w-3.5 h-3.5 text-emerald-500')}
-            <span>Export CSV</span>
-          </a>
-          <button type="button" onclick="openEmailSetupModal()" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer">
+          <button type="button" onclick="openEmailSetupModal()" class="self-start sm:self-center px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
             ${getSvgIcon('sliders', 'w-3.5 h-3.5 text-[var(--accent-cyan)]')}
             <span>Email Setup</span>
           </button>
+        </div>
+
+        <div class="flex items-center gap-2 flex-wrap pt-2.5 border-t border-[var(--border-subtle)]/60">
+          <a href="/outreach/automation${keyQuery}" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-[var(--accent-cyan)] border border-cyan-500/35 font-bold text-xs transition inline-flex items-center gap-1.5 whitespace-nowrap">
+            ${getSvgIcon('mail', 'w-3.5 h-3.5')}
+            <span>Email Automation Matrix</span>
+          </a>
+          <button type="button" onclick="openAddProspectModal()" class="px-3.5 py-2 rounded-xl bg-[var(--accent-emerald)] hover:opacity-90 text-black font-extrabold text-xs transition shadow-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+            ${getSvgIcon('plus', 'w-3.5 h-3.5')}
+            <span>Add Prospect</span>
+          </button>
+          <button type="button" onclick="triggerOutreachWorker(true)" id="btnTriggerWorker" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+            ${getSvgIcon('play', 'w-3.5 h-3.5 text-cyan-400')}
+            <span>Send Verified Queue</span>
+          </button>
+          <button type="button" onclick="copySheetsTsv()" id="btnCopySheets" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+            ${getSvgIcon('copy', 'w-3.5 h-3.5 text-emerald-400')}
+            <span>Copy Sheet TSV</span>
+          </button>
+          <a href="/outreach/export-csv${keyQuery}" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition inline-flex items-center gap-1.5 whitespace-nowrap">
+            ${getSvgIcon('download', 'w-3.5 h-3.5 text-emerald-500')}
+            <span>Export CSV</span>
+          </a>
         </div>
       </div>
 
@@ -175,7 +179,9 @@ export function renderPipelineDashboardHtml({
           <button type="button" onclick="filterStatus('pending')" id="tab-pending" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Pending (${statusCounts.pending})</button>
           <button type="button" onclick="filterStatus('active')" id="tab-active" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Active (${statusCounts.active})</button>
           <button type="button" onclick="filterStatus('replied')" id="tab-replied" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Replied (${statusCounts.replied})</button>
-          <button type="button" onclick="filterStatus('meeting_booked')" id="tab-meeting_booked" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Booked (${statusCounts.meeting_booked})</button>
+          <button type="button" onclick="filterStatus('meeting_booked')" id="tab-meeting_booked" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer whitespace-nowrap">Booked (${statusCounts.meeting_booked})</button>
+          <button type="button" onclick="filterStatus('unsubscribed')" id="tab-unsubscribed" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer whitespace-nowrap">Unsubscribed (${statusCounts.unsubscribed})</button>
+          ${statusCounts.completed > 0 ? `<button type="button" onclick="filterStatus('completed')" id="tab-completed" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer whitespace-nowrap">Completed (${statusCounts.completed})</button>` : ''}
         </div>
       </div>
 
@@ -183,15 +189,15 @@ export function renderPipelineDashboardHtml({
       <div class="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden shadow-2xl">
         <div class="overflow-x-auto">
           <table class="w-full text-xs text-left">
-            <thead class="text-[11px] uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-surface)]/80 border-b border-[var(--border-subtle)]">
+            <thead class="text-[11px] uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
               <tr>
-                <th class="py-3.5 px-4 font-semibold">Business Name &amp; Score</th>
-                <th class="py-3.5 px-4 font-semibold">Owner &amp; Email</th>
-                <th class="py-3.5 px-4 font-semibold">Phone</th>
-                <th class="py-3.5 px-4 font-semibold">4 Customizable Stages</th>
-                <th class="py-3.5 px-4 font-semibold">Lead Brief</th>
-                <th class="py-3.5 px-4 font-semibold text-center">Status</th>
-                <th class="py-3.5 px-4 font-semibold text-right">Email Actions</th>
+                <th class="py-3.5 px-3.5 font-semibold sticky left-0 z-20 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]/60">Business &amp; Score</th>
+                <th class="py-3.5 px-3.5 font-semibold">Owner &amp; Email</th>
+                <th class="py-3.5 px-3.5 font-semibold">Phone</th>
+                <th class="py-3.5 px-3.5 font-semibold">4 Stages</th>
+                <th class="py-3.5 px-3.5 font-semibold">Lead Brief</th>
+                <th class="py-3.5 px-3.5 font-semibold text-center">Status</th>
+                <th class="py-3.5 px-3.5 font-semibold text-right sticky right-0 z-20 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)]/60">Actions</th>
               </tr>
             </thead>
             <tbody id="prospectsTableBody" class="divide-y divide-[var(--border-subtle)]/60 text-[var(--text-secondary)]">
@@ -230,7 +236,7 @@ export function renderPipelineDashboardHtml({
                       data-allverified="${p.allUnsentVerified ? 'true' : 'false'}"
                       data-emailready="${p.emailReady ? 'true' : 'false'}"
                       data-search="${escapeHtml(`${p.clinic_name || ''} ${p.doctor_name || ''} ${p.email || ''} ${p.city || ''} ${p.phone || ''} ${p.niche || ''}`.toLowerCase())}">
-                    <td class="py-3.5 px-4">
+                    <td class="py-3 px-3.5 sticky left-0 z-10 bg-[var(--bg-card)] border-r border-[var(--border-subtle)]/50 min-w-[190px] max-w-[230px]">
                       <div class="flex items-center gap-2 flex-wrap">
                         <button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', 1)" class="font-bold text-sm text-[var(--text-primary)] hover:text-[var(--accent-emerald)] text-left transition cursor-pointer">
                           ${escapeHtml(p.clinic_name || 'Unnamed Business')}
@@ -303,8 +309,8 @@ export function renderPipelineDashboardHtml({
                       </select>
                     </td>
 
-                    <td class="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                      <button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', 1)" class="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-[var(--accent-emerald)] border border-emerald-500/35 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5">
+                    <td class="py-3 px-3.5 text-right whitespace-nowrap space-x-1 sticky right-0 z-10 bg-[var(--bg-card)] border-l border-[var(--border-subtle)]/50">
+                      <button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', 1)" class="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-[var(--accent-emerald)] border border-emerald-500/35 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1 whitespace-nowrap">
                         ${getSvgIcon('edit', 'w-3 h-3')}
                         <span>Customize &amp; Approve</span>
                       </button>

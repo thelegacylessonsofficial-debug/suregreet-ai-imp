@@ -294,7 +294,7 @@
           friction: Number(row.conversion_friction_score ?? 0),
           risk: Number(row.policy_risk_score ?? 0),
         },
-        hookNote: row.hook_breakdown?.exact_hook || row.media_buyer_takeaway || 'Waiting for Gemini audit...',
+        hookNote: row.hook_breakdown?.exact_hook || row.media_buyer_takeaway || 'Waiting for AI audit...',
         visualNote: row.hook_breakdown?.visual_note || row.visual_authenticity || '',
         offerCore: row.offer_deconstruction?.core_offer || row.headline || '—',
         offerWeakness: row.offer_deconstruction?.hidden_weakness || row.media_buyer_takeaway || '—',
@@ -1480,6 +1480,14 @@
           return;
         }
 
+        setLiveRunStatus('loading');
+        setLiveRunError('');
+        setStagePhase('vortex');
+        setVortexProgress(55);
+        setRunAds([]);
+        setSelectedAdId(null);
+        setActiveBattlecard(null);
+
         try {
           const res = await fetch(withAuthUrl(`/api/ad-analyzer-runs/${encodeURIComponent(runSummary.id)}`), {
             credentials: 'same-origin',
@@ -1786,15 +1794,17 @@
       // =======================================================================
       const phaseHeadline = liveRunStatus === 'failed'
         ? `Scan failed: ${liveRunError || 'Check API keys and server logs'}`
-        : stagePhase === 'vortex'
-          ? (liveRunStatus === 'scraping'
-            ? 'Scraping live Meta Ad Library creatives via Apify...'
-            : 'Preparing ads for Gemini scoring...')
-          : stagePhase === 'sorting'
-            ? (liveRunStatus === 'synthesizing'
-              ? 'Synthesizing executive battlecard with Gemini...'
-              : 'Classifying hooks & funnels with Gemini...')
-            : 'All ads sorted';
+        : liveRunStatus === 'loading'
+          ? 'Loading saved scan...'
+          : stagePhase === 'vortex'
+            ? (liveRunStatus === 'scraping'
+              ? 'Scraping live Meta Ad Library creatives via Apify...'
+              : 'Preparing ads for GPT-5.6-sol scoring...')
+            : stagePhase === 'sorting'
+              ? (liveRunStatus === 'synthesizing'
+                ? 'Synthesizing executive battlecard with GPT-5.5...'
+                : 'Classifying hooks & funnels with GPT-5.6-sol...')
+              : 'All ads sorted';
 
       return (
         <div className="min-h-screen bg-[#F7F6F2] text-[#111214] animate-view-enter">
@@ -1946,7 +1956,9 @@
                     {stagePhase === 'vortex' && (
                       <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-md z-20 text-center space-y-2.5 pointer-events-none">
                         <p className="font-mono text-xs text-[#D4D4D8]">
-                          {`Pipeline status: ${liveRunStatus || 'scraping'} — waiting for real ads from Apify & Gemini...`}
+                          {liveRunStatus === 'loading'
+                            ? 'Loading completed scan results from Supabase...'
+                            : `Pipeline status: ${liveRunStatus || 'scraping'} — waiting for real ads from Apify & GPT-5.6-sol...`}
                         </p>
                         <div className="h-1 w-full bg-[#1B1E23] rounded-full overflow-hidden">
                           <div
@@ -2350,7 +2362,7 @@
                   <p className="text-sm font-semibold text-[#111214]">
                     {liveRunStatus === 'failed'
                       ? 'Battlecard unavailable because the scan failed.'
-                      : 'Synthesizing executive battlecard with Gemini...'}
+                      : 'Synthesizing executive battlecard with GPT-5.5...'}
                   </p>
                   <p className="text-xs text-[#78716C]">
                     {liveRunStatus === 'failed'

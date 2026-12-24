@@ -87,6 +87,8 @@ export function renderEmailAutomationHtml({
     active: enrichedList.filter((p) => p.status === 'active').length,
     replied: enrichedList.filter((p) => p.status === 'replied').length,
     meeting_booked: enrichedList.filter((p) => p.status === 'meeting_booked').length,
+    completed: enrichedList.filter((p) => p.status === 'completed').length,
+    unsubscribed: enrichedList.filter((p) => p.status === 'unsubscribed').length,
   };
 
   const inboxStats = computeInboxSendStats(enrichedList, mailerState.activeInboxes || []);
@@ -138,50 +140,53 @@ export function renderEmailAutomationHtml({
         </div>
       </div>
 
-      <!-- Control Bar -->
-      <div class="bg-[var(--bg-card)] border border-[var(--border-subtle)] border-l-4 border-l-cyan-500 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xl">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-[var(--accent-cyan)] shrink-0">
-            ${getSvgIcon('mail', 'w-5 h-5')}
-          </div>
-          <div>
-            <div class="flex items-center gap-2 flex-wrap">
-              <h3 class="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">Email Automation — 4-Step Verification Matrix</h3>
-              <button type="button" onclick="openEmailSetupModal()" class="text-[10px] px-2 py-0.5 rounded font-mono font-bold inline-flex items-center gap-1 cursor-pointer transition border ${
-                mailerState.port443Ready
-                  ? 'bg-emerald-500/10 text-[var(--accent-emerald)] border-emerald-500/25'
-                  : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
-              }">
-                ${getSvgIcon(mailerState.port443Ready ? 'checkCircle' : 'alertTriangle', 'w-3 h-3')}
-                <span>${mailerState.port443Ready ? escapeHtml(mailerState.provider || 'Connected') : 'Email Setup Required'}</span>
-              </button>
+      <!-- 2-Tier Control Bar (Zero Horizontal Clipping) -->
+      <div class="bg-[var(--bg-card)] border border-[var(--border-subtle)] border-l-4 border-l-cyan-500 rounded-2xl p-4 flex flex-col gap-3.5 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-[var(--accent-cyan)] shrink-0">
+              ${getSvgIcon('mail', 'w-5 h-5')}
             </div>
-            <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Every prospect with their personalized Name, Email, and Steps 1–4. Click any step to edit copy or 1-click Verify.
-            </p>
-            <div class="flex items-center gap-1.5 flex-wrap mt-2">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-0.5">Inbox Split:</span>
-              ${inboxBalanceHtml}
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <h3 class="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">Email Automation — 4-Step Verification Matrix</h3>
+                <button type="button" onclick="openEmailSetupModal()" class="text-[10px] px-2 py-0.5 rounded font-mono font-bold inline-flex items-center gap-1 cursor-pointer transition border whitespace-nowrap ${
+                  mailerState.port443Ready
+                    ? 'bg-emerald-500/10 text-[var(--accent-emerald)] border-emerald-500/25'
+                    : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                }">
+                  ${getSvgIcon(mailerState.port443Ready ? 'checkCircle' : 'alertTriangle', 'w-3 h-3 shrink-0')}
+                  <span>${mailerState.port443Ready ? escapeHtml(mailerState.provider || 'Connected') : 'Email Setup Required'}</span>
+                </button>
+              </div>
+              <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                Every prospect with their personalized Name, Email, and Steps 1–4. Click any step to edit copy or 1-click Verify.
+              </p>
+              <div class="flex items-center gap-1.5 flex-wrap mt-2">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-0.5">Inbox Split:</span>
+                ${inboxBalanceHtml}
+              </div>
             </div>
           </div>
+
+          <button type="button" onclick="openEmailSetupModal()" class="self-start sm:self-center px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
+            ${getSvgIcon('sliders', 'w-3.5 h-3.5 text-[var(--accent-cyan)]')}
+            <span>Email Setup</span>
+          </button>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0 flex-wrap">
-          <button type="button" onclick="openAddProspectModal()" class="px-3.5 py-2 rounded-xl bg-[var(--accent-emerald)] hover:opacity-90 text-black font-extrabold text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer">
+        <div class="flex items-center gap-2 flex-wrap pt-2.5 border-t border-[var(--border-subtle)]/60">
+          <button type="button" onclick="openAddProspectModal()" class="px-3.5 py-2 rounded-xl bg-[var(--accent-emerald)] hover:opacity-90 text-black font-extrabold text-xs transition shadow-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
             ${getSvgIcon('plus', 'w-3.5 h-3.5')}
             <span>Add Prospect</span>
           </button>
-          <button type="button" onclick="balanceAll5050()" id="btnBalance5050" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-bold text-[var(--accent-cyan)] transition flex items-center gap-1.5 cursor-pointer" title="Split verified ready leads evenly 50/50 between archit@ and value@">
+          <button type="button" onclick="balanceAll5050()" id="btnBalance5050" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-bold text-[var(--accent-cyan)] transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap" title="Split verified ready leads evenly 50/50 between archit@ and value@">
             ${getSvgIcon('sliders', 'w-3.5 h-3.5')}
             <span>Balance 50/50</span>
           </button>
-          <button type="button" onclick="triggerOutreachWorker(true)" id="btnTriggerWorker" class="px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer">
+          <button type="button" onclick="triggerOutreachWorker(true)" id="btnTriggerWorker" class="px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
             ${getSvgIcon('play', 'w-3.5 h-3.5 text-cyan-400')}
             <span>Send Verified Queue</span>
-          </button>
-          <button type="button" onclick="openEmailSetupModal()" class="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer">
-            ${getSvgIcon('sliders', 'w-3.5 h-3.5 text-[var(--accent-cyan)]')}
-            <span>Email Setup</span>
           </button>
         </div>
       </div>
@@ -225,7 +230,9 @@ export function renderEmailAutomationHtml({
           <button type="button" onclick="filterStatus('pending')" id="tab-pending" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Pending (${statusCounts.pending})</button>
           <button type="button" onclick="filterStatus('active')" id="tab-active" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Active (${statusCounts.active})</button>
           <button type="button" onclick="filterStatus('replied')" id="tab-replied" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Replied (${statusCounts.replied})</button>
-          <button type="button" onclick="filterStatus('meeting_booked')" id="tab-meeting_booked" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer">Booked (${statusCounts.meeting_booked})</button>
+          <button type="button" onclick="filterStatus('meeting_booked')" id="tab-meeting_booked" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer whitespace-nowrap">Booked (${statusCounts.meeting_booked})</button>
+          <button type="button" onclick="filterStatus('unsubscribed')" id="tab-unsubscribed" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer whitespace-nowrap">Unsubscribed (${statusCounts.unsubscribed})</button>
+          ${statusCounts.completed > 0 ? `<button type="button" onclick="filterStatus('completed')" id="tab-completed" class="filter-tab px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-medium transition cursor-pointer whitespace-nowrap">Completed (${statusCounts.completed})</button>` : ''}
         </div>
       </div>
 
@@ -233,16 +240,16 @@ export function renderEmailAutomationHtml({
       <div class="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden shadow-2xl">
         <div class="overflow-x-auto">
           <table class="w-full text-xs text-left">
-            <thead class="text-[11px] uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-surface)]/80 border-b border-[var(--border-subtle)]">
+            <thead class="text-[11px] uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
               <tr>
-                <th class="py-3.5 px-4 font-semibold">Prospect / Business</th>
+                <th class="py-3.5 px-3.5 font-semibold sticky left-0 z-20 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]/60">Prospect / Business</th>
                 <th class="py-3.5 px-4 font-semibold">Owner / Contact Name</th>
                 <th class="py-3.5 px-4 font-semibold">Email Address</th>
                 <th class="py-3.5 px-3 font-semibold border-l border-[var(--border-subtle)]/40">Step 1 · Hook</th>
                 <th class="py-3.5 px-3 font-semibold border-l border-[var(--border-subtle)]/40">Step 2 · Follow-Up</th>
                 <th class="py-3.5 px-3 font-semibold border-l border-[var(--border-subtle)]/40">Step 3 · Value</th>
                 <th class="py-3.5 px-3 font-semibold border-l border-[var(--border-subtle)]/40">Step 4 · Final</th>
-                <th class="py-3.5 px-4 font-semibold text-right border-l border-[var(--border-subtle)]/40">Quick Actions</th>
+                <th class="py-3.5 px-3.5 font-semibold text-right border-l border-[var(--border-subtle)]/60 sticky right-0 z-20 bg-[var(--bg-surface)]">Quick Actions</th>
               </tr>
             </thead>
             <tbody id="emailAutomationTableBody" class="divide-y divide-[var(--border-subtle)]/60 text-[var(--text-secondary)]">
@@ -262,7 +269,7 @@ export function renderEmailAutomationHtml({
                       data-search="${escapeHtml(`${p.clinic_name || ''} ${p.doctor_name || ''} ${p.email || ''} ${p.city || ''} ${p.niche || ''} ${stageSubjectsSearch}`.toLowerCase())}">
                     
                     <!-- Business / Prospect Name -->
-                    <td class="py-3.5 px-4 align-top">
+                    <td class="py-3 px-3.5 align-top sticky left-0 z-10 bg-[var(--bg-card)] border-r border-[var(--border-subtle)]/50 min-w-[180px] max-w-[215px]">
                       <button type="button" id="auto-biz-${escapeHtml(p.id)}" onclick="openEmailWorkspace('${escapeHtml(p.id)}', 1)" class="font-bold text-xs sm:text-sm text-[var(--text-primary)] hover:text-[var(--accent-emerald)] text-left transition cursor-pointer">
                         ${escapeHtml(p.clinic_name || 'Unnamed Business')}
                       </button>
@@ -306,7 +313,7 @@ export function renderEmailAutomationHtml({
                     ${renderStepCellHtml(p, 4, availableSenderEmails, nextAutoEmail)}
 
                     <!-- Row Quick Actions -->
-                    <td class="py-3.5 px-4 align-top text-right whitespace-nowrap border-l border-[var(--border-subtle)]/40 space-y-1.5">
+                    <td class="py-3 px-3 align-top text-right whitespace-nowrap border-l border-[var(--border-subtle)]/60 sticky right-0 z-10 bg-[var(--bg-card)] space-y-1.5">
                       <div>
                         <button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', 1)" class="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] text-[11px] font-bold transition cursor-pointer inline-flex items-center justify-center gap-1">
                           ${getSvgIcon('edit', 'w-3 h-3 text-cyan-400')}

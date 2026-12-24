@@ -82,7 +82,7 @@ app.get('/', (req, res) => {
       'POST /webhook/suregreet-lead-callback',
       'POST /webhook/telegram',
       'POST /webhook/inbox-reply',
-      'POST /inbox/test-triage',
+      'POST /webhook/inbox-reply/test-triage',
       'GET /inbox/dashboard',
       'GET /outreach/prospects',
       'GET /outreach/automation',

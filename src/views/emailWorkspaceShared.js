@@ -1224,15 +1224,22 @@ export function renderEmailWorkspaceModalsAndScripts({
       async function confirmDeleteProspect(id) {
         const p = findProspect(id);
         if (!confirm('Remove ' + (p?.clinic_name || 'this prospect') + ' permanently?')) return;
-        const res = await fetch(getAuthUrl('/outreach/delete'), {
-          method: 'POST',
-          credentials: 'include',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ prospectId: id }),
-        });
-        if (res.ok) {
-          document.querySelector('.prospect-row[data-id="' + id + '"]')?.remove();
-          showToast('Removed', 'Prospect deleted.', 'success');
+        try {
+          const res = await fetch(getAuthUrl('/outreach/delete'), {
+            method: 'POST',
+            credentials: 'include',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ prospectId: id }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.status === 'success') {
+            document.querySelector('.prospect-row[data-id="' + id + '"]')?.remove();
+            showToast('Removed', 'Prospect deleted permanently.', 'success');
+          } else {
+            showToast('Delete Failed', data.message || data.error || ('HTTP ' + res.status), 'error');
+          }
+        } catch (e) {
+          showToast('Delete Failed', e.message, 'error');
         }
       }
 
@@ -1301,8 +1308,14 @@ export function renderEmailWorkspaceModalsAndScripts({
 
       async function copySheetsTsv() {
         try {
-          const res = await fetch(getAuthUrl('/outreach/export-tsv'), { headers: getAuthHeaders() });
+          const res = await fetch(getAuthUrl('/outreach/export-tsv'), {
+            credentials: 'include',
+            headers: getAuthHeaders(),
+          });
           const text = await res.text();
+          if (!res.ok) {
+            throw new Error(text.slice(0, 120) || ('HTTP ' + res.status));
+          }
           await copyToClipboard(text, 'Copied table for Google Sheets!');
         } catch (e) {
           showToast('Copy Error', e.message, 'error');
@@ -1452,6 +1465,24 @@ export function renderEmailWorkspaceModalsAndScripts({
           showToast('Copy Failed', e.message, 'error');
         }
       }
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const ws = document.getElementById('emailWorkspaceModal');
+        if (ws && !ws.classList.contains('hidden')) {
+          closeEmailWorkspace();
+          return;
+        }
+        const setup = document.getElementById('emailSetupModal');
+        if (setup && !setup.classList.contains('hidden')) {
+          closeEmailSetupModal();
+          return;
+        }
+        const add = document.getElementById('addProspectModal');
+        if (add && !add.classList.contains('hidden')) {
+          closeAddProspectModal();
+        }
+      });
 
       applyCombinedFilter();
       setTimeout(focusHighlightedProspect, 80);
