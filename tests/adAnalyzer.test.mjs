@@ -366,8 +366,8 @@ test('callOpenAiJson converts inlineData images, falls back on 429, and callLlmJ
 
   const openAiRes = await callOpenAiJson(
     {
-      model: 'gpt-4o',
-      fallbackModel: 'gpt-4o-mini',
+      model: 'gpt-5.6-sol',
+      fallbackModel: 'gpt-5.4',
       systemPrompt: 'sys',
       parts: [
         { inlineData: { mimeType: 'image/jpeg', data: 'QUJD' } },
@@ -376,7 +376,8 @@ test('callOpenAiJson converts inlineData images, falls back on 429, and callLlmJ
     },
     { fetchImpl: mockFetch, openaiApiKey: 'sk-test-key' }
   );
-  assert.equal(openAiRes.modelUsed, 'gpt-4o-mini');
+  assert.equal(openAiRes.modelUsed, 'gpt-5.6-sol');
+  assert.equal('temperature' in seenBodies[0].body, false);
   assert.equal(openAiRes.parsed.verdict, 'PROVEN_CONTROL');
   assert.equal(openAiRes.usage.promptTokenCount, 120);
   assert.equal(seenBodies[0].body.messages[1].content[0].type, 'image_url');
@@ -389,8 +390,8 @@ test('callOpenAiJson converts inlineData images, falls back on 429, and callLlmJ
       cfg: {
         llmProvider: 'auto',
         openaiApiKey: 'sk-test-key',
-        openaiAuditorModel: 'gpt-4o-mini',
-        openaiStrategistModel: 'gpt-4o',
+        openaiAuditorModel: 'gpt-4o',
+        openaiStrategistModel: 'gpt-5.5',
         openaiFallbackModel: 'gpt-4o-mini',
         geminiApiKey: 'gem-fallback-key',
       },

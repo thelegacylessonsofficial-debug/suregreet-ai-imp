@@ -57,9 +57,9 @@ export function getAdAnalyzerRuntimeConfig() {
       '',
     llmProvider: String(process.env.LLM_PROVIDER || 'auto').trim().toLowerCase(),
     openaiApiKey: process.env.OPENAI_API_KEY || '',
-    openaiAuditorModel: process.env.OPENAI_AUDITOR_MODEL || 'gpt-4o-mini',
-    openaiStrategistModel: process.env.OPENAI_STRATEGIST_MODEL || 'gpt-4o',
-    openaiFallbackModel: process.env.OPENAI_FALLBACK_MODEL || 'gpt-4o-mini',
+    openaiAuditorModel: process.env.OPENAI_AUDITOR_MODEL || 'gpt-5.6-sol',
+    openaiStrategistModel: process.env.OPENAI_STRATEGIST_MODEL || 'gpt-5.5',
+    openaiFallbackModel: process.env.OPENAI_FALLBACK_MODEL || 'gpt-5.4',
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     auditorModel: process.env.GEMINI_AUDITOR_MODEL || 'gemini-3.5-flash-lite',
     strategistModel: process.env.GEMINI_STRATEGIST_MODEL || 'gemini-helium',
@@ -473,6 +473,22 @@ export async function callOpenAiJson(
 
   let lastErr = null;
   for (const activeModel of modelsToTry) {
+    const supportsCustomTemperature = !/^(gpt-5|o[1-9])/i.test(activeModel);
+    const requestBody = {
+      model: activeModel,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: contentParts.length === 1 && contentParts[0].type === 'text'
+            ? contentParts[0].text
+            : contentParts,
+        },
+      ],
+      response_format: { type: 'json_object' },
+      ...(supportsCustomTemperature ? { temperature } : {}),
+    };
+
     let res;
     try {
       res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
@@ -481,20 +497,7 @@ export async function callOpenAiJson(
           Authorization: `Bearer ${openaiApiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model: activeModel,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            {
-              role: 'user',
-              content: contentParts.length === 1 && contentParts[0].type === 'text'
-                ? contentParts[0].text
-                : contentParts,
-            },
-          ],
-          response_format: { type: 'json_object' },
-          temperature,
-        }),
+        body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (fetchErr) {
@@ -547,7 +550,7 @@ export async function callLlmJson(
       return await callOpenAiJson(
         {
           model: role === 'strategist' ? cfg.openaiStrategistModel : cfg.openaiAuditorModel,
-          fallbackModel: cfg.openaiFallbackModel || 'gpt-4o-mini',
+          fallbackModel: cfg.openaiFallbackModel || 'gpt-5.4',
           systemPrompt,
           parts,
           temperature,
