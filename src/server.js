@@ -12,6 +12,7 @@ import { telegramRouter } from './routes/telegramWebhook.js';
 import { outreachRouter } from './routes/outreachRoutes.js';
 import { scraperRouter } from './routes/scraperRoutes.js';
 import { inboxRouter } from './routes/inboxWebhook.js';
+import adAnalyzerRouter from './routes/adAnalyzer.js';
 import { initReminderCron, runDailyReminders, runHourlyOneHourReminders } from './cron/reminderCron.js';
 import { initAccountabilityCron, runAccountabilityTick } from './cron/accountabilityCron.js';
 import { initOutreachCron, runOutreachQueueWorker } from './cron/outreachCron.js';
@@ -33,6 +34,17 @@ app.use(
 );
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+// Protect standalone Ad Intelligence HTML before static serving
+const adIntelHtmlPath = path.join(process.cwd(), 'public', 'ad-intel.html');
+const sendAdIntelPage = (_req, res) => {
+  if (fs.existsSync(adIntelHtmlPath)) {
+    return res.sendFile(adIntelHtmlPath);
+  }
+  return res.status(404).send('ad-intel.html not found');
+};
+app.get(['/ad-intel', '/ad-intel.html'], requireAdminAuth, sendAdIntelPage);
+
 app.use(express.static('public'));
 
 // Live Agency & Demo Endpoints
@@ -98,6 +110,11 @@ app.get('/', (req, res) => {
       'GET /scraper/hunt/status/:jobId',
       'GET /scraper/dashboard',
       'POST /outreach/requalify',
+      'GET /ad-intel',
+      'GET /api/ad-analyzer-config',
+      'POST /api/ad-analyzer-run',
+      'GET /api/ad-analyzer-runs',
+      'GET /api/ad-analyzer-runs/:id',
       'GET /set-webhook',
       'GET /alerts/recent',
       'ALL /test/trigger-alert',
@@ -158,6 +175,7 @@ app.use('/webhook/inbox-reply', inboxRouter);
 // Secured Agency Dashboards & Management Endpoints (HTTP Basic Auth / Admin Key Required)
 app.use('/outreach', requireAdminAuth, outreachRouter);
 app.use('/scraper', requireAdminAuth, scraperRouter);
+app.use('/api', requireAdminAuth, adAnalyzerRouter);
 app.get(['/inbox', '/inbox/dashboard', '/calls', '/dashboard/calls', '/bots', '/dashboard/bots'], requireAdminAuth, (req, res) => {
   const key = req.query.key ? `?key=${encodeURIComponent(req.query.key)}` : '';
   res.redirect(`/outreach/prospects${key}`);

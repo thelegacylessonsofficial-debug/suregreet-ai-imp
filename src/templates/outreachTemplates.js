@@ -1,5 +1,7 @@
 import { config } from '../config.js';
-import { getCityClimateProfile } from '../services/qualifierService.js';
+import { getCityClimateProfile, isPlaceholderOwnerName } from '../services/qualifierService.js';
+
+export { isPlaceholderOwnerName };
 
 export function getUnsubscribeUrl(prospectEmail) {
   const base = 'https://suregreet-automation.onrender.com';
@@ -161,37 +163,20 @@ export function getShortBusinessName(clinicName) {
 
 /**
  * Format Salutation:
- * - If doctor/owner name is found: use natural human name (e.g. Dr. LastName or FirstName)
- * - If owner name is not found: fallback cleanly to "team at [Short Business Name]" (e.g. "team at Med Aesthetics Miami")
- * - If no name or clinic: fallback to "there" ("Hey there,")
+ * - If doctor/owner name is verified human name: use natural human name (e.g. FirstName or Dr. LastName)
+ * - If owner name is blank or synthetic city/trade placeholder: fallback cleanly to "team at [Short Business Name]"
+ * - If no name or business: fallback to "there" ("Hey there,")
  */
-export function formatSalutation(doctorName, clinicName, niche = 'hvac') {
+export function formatSalutation(doctorName, clinicName, niche = 'hvac', city = '') {
   const shortClinic = getShortBusinessName(clinicName);
   const isTrade = niche !== 'medspa';
 
-  // Check if doctorName is missing, empty, or a generic placeholder title (or matches business slug like "Oaksheatandair")
   const strippedOwner = String(doctorName || '')
     .trim()
-    .replace(/\s*\(owner(?:\s+contact)?\)\s*$/i, '')
+    .replace(/\s*\([^)]+\)\s*$/g, '')
     .trim();
-  const bizSlug = String(clinicName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const ownerSlug = strippedOwner.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const matchesBizSlug = Boolean(
-    bizSlug && ownerSlug && ownerSlug.length >= 5 && (bizSlug.startsWith(ownerSlug) || ownerSlug.startsWith(bizSlug.slice(0, 8)))
-  );
 
-  const isPlaceholder =
-    !doctorName ||
-    !doctorName.trim() ||
-    !strippedOwner ||
-    matchesBizSlug ||
-    /^(doctor|owner|founder|director|medical director|operations lead|operations manager|manager|admin|team|info|johndoe|janedoe|unknown|test)\b/i.test(strippedOwner) ||
-    doctorName.includes('Medical Director') ||
-    doctorName.includes('Operations Lead') ||
-    doctorName.includes('Operations Manager') ||
-    doctorName.toLowerCase().startsWith('owner');
-
-  if (isPlaceholder) {
+  if (isPlaceholderOwnerName(doctorName, clinicName, city) || !strippedOwner) {
     return shortClinic ? `team at ${shortClinic}` : 'there';
   }
 

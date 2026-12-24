@@ -1,6 +1,7 @@
 import { updateProspect, getProspectById } from './outreachService.js';
 import { hasLiveSchedulerInText } from './qualifierService.js';
 import { isSafePublicHttpUrl } from './scraperService.js';
+import { getTradeProfile, normalizeTradeNiche } from './stageSequenceService.js';
 
 const JINA_BASE = 'https://r.jina.ai';
 
@@ -17,16 +18,6 @@ const MEDSPA_TREATMENTS = [
   'Hydrafacial',
   'IPL Photofacial',
   'Microneedling',
-];
-
-const HVAC_SERVICES = [
-  'Emergency AC Repair',
-  'HVAC Replacement',
-  'Heat Pump Repair',
-  'Furnace Maintenance',
-  'Commercial Refrigeration',
-  '24/7 Emergency Service',
-  'Air Duct Cleaning',
 ];
 
 /**
@@ -94,16 +85,20 @@ export async function runDigitalAudit({ url, niche = 'hvac', businessName, docto
   }
 
   // 1. Detect Niche & High-Ticket Focus
-  const isTradeText = isTrade || /hvac|air conditioning|heating|plumbing|furnace|roofing|electrical|restoration/i.test(markdown);
+  const requestedNiche = normalizeTradeNiche(niche);
+  const isExplicitTrade = niche && niche !== 'medspa';
+  const isTradeText = isExplicitTrade || /hvac|air conditioning|heating|plumbing|furnace|roofing|electrical|restoration/i.test(markdown);
+  const tradeProfile = getTradeProfile(isExplicitTrade ? requestedNiche : 'hvac');
   let detectedServices = [];
 
   if (isTradeText) {
-    detectedServices = HVAC_SERVICES.filter((s) => new RegExp(`\\b${s}\\b`, 'i').test(markdown));
+    const pool = [...tradeProfile.detectedServices, '24/7 Emergency Service'];
+    detectedServices = pool.filter((s) => new RegExp(`\\b${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(markdown));
   } else {
     detectedServices = MEDSPA_TREATMENTS.filter((t) => new RegExp(`\\b${t}\\b`, 'i').test(markdown));
   }
 
-  const primaryService = detectedServices[0] || (isTradeText ? 'Emergency AC Repair' : 'Morpheus8');
+  const primaryService = detectedServices[0] || (isTradeText ? tradeProfile.defaultService : 'Morpheus8');
 
   // 2. Detect Booking Friction (Static Forms vs Instant Scheduling)
   const hasStaticForm =

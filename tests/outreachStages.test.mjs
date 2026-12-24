@@ -10,16 +10,20 @@ import {
   preserveEmailStages,
   isSendableEmail,
   isPlaceholderOwnerName,
+  normalizeBusinessName,
+  validateStageCopy,
 } from '../src/services/stageSequenceService.js';
+import { AUDITED_PROSPECTS, buildAuditedProspectStages } from '../scripts/fix_audited_prospects.mjs';
 import { formatSalutation } from '../src/templates/outreachTemplates.js';
 
 import {
+  balanceProspects5050,
   calculateNextDueAt,
+  computeInboxSendStats,
   getDueProspects,
   getLivePipelineSnapshot,
   getProspectDedupeIndex,
   getProspects,
-  computeInboxSendStats,
   renderStepContent,
   selectBalancedFromForStep,
   sendOutreachStep,
@@ -28,9 +32,9 @@ import {
   approveAllUnsentStages,
   regenerateStagesForProspect,
 } from '../src/services/outreachService.js';
+import { isWithinSendingWindow, runOutreachQueueWorker } from '../src/cron/outreachCron.js';
 
 import { createOutreachRouter } from '../src/routes/outreachRoutes.js';
-import { isWithinSendingWindow, runOutreachQueueWorker } from '../src/cron/outreachCron.js';
 
 function createInMemoryStore(initialRows = []) {
   const rows = new Map(initialRows.map((r) => [String(r.id), structuredClone(r)]));
@@ -217,7 +221,7 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
   assert.equal(sentEmails.length, 0);
   assert.equal(telegramMsgs.length, 0);
 
-  // Approve Stage 1 -> auto-arms Stages 2-4, unless manually unverified (manualDraftHold still blocks)
+  // Approve Stage 1 -> automatically arms Stages 2-4, unless manually unverified (manualDraftHold still blocks)
   await updateProspectStage('p-lock', 1, { subject: 'Custom S1 Subj', body: 'Hey Josh,\n\nStage 1 custom body.\n\nBest,\nArchit', action: 'approve' }, deps);
   const beforeSendMs = Date.now();
   const ok1 = await sendOutreachStep({
@@ -252,7 +256,6 @@ test('strict approval gate blocks unapproved sends, allows approved Stage 1, and
   assert.equal(holdRes.stages['2'].status, 'draft');
   assert.equal(holdRes.stages['2'].manualDraftHold, true);
 
-  // Unapproved Stage 2 blocked even when prospect is active!
   const blocked2 = await sendOutreachStep({
     prospectId: 'p-lock',
     stepNumber: 2,
@@ -365,18 +368,18 @@ test('corner contact editor updates Owner Name & Email, preserves sent stages, a
   assert.equal(conflict.success, false);
   assert.equal(conflict.statusCode, 409);
 
-  // Valid corner edit updates email, owner name, and unsent Stage 2-4 greetings while keeping Stage 1 locked
+  // Valid corner edit updates email and owner name while keeping Stage 1 locked and leaving unsent stage bodies untouched
+  const prevStage2Body = initialStages['2'].body;
   const updated = await updateProspectContact(
     'c-1',
-    { clinicName: 'KPE Plumbing & Drain', doctorName: 'Kevin Perry', email: 'kevin@kpeplumbing.com', applyGreeting: true },
+    { clinicName: 'KPE Plumbing & Drain', doctorName: 'Kevin Perry', email: 'kevin@kpeplumbing.com' },
     deps
   );
   assert.equal(updated.success, true);
   assert.equal(updated.prospect.email, 'kevin@kpeplumbing.com');
   assert.equal(updated.prospect.doctor_name, 'Kevin Perry');
   assert.equal(updated.stages['1'].status, 'sent');
-  assert.match(updated.stages['2'].body, /^Hey Kevin,/);
-  assert.match(updated.stages['4'].body, /^Hey Kevin,/);
+  assert.equal(updated.stages['2'].body, prevStage2Body);
 
   // Sent stage cannot be mutated directly
   const lockedEdit = await updateProspectStage('c-1', 1, { subject: 'Hack', body: 'Hack' }, deps);
@@ -433,6 +436,12 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
       approveAllUnsentStages(id, steps, { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect }),
     regenerateStagesForProspect: (id, opts) =>
       regenerateStagesForProspect(id, opts, { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect }),
+    balanceProspects5050: () =>
+      balanceProspects5050({
+        getProspectsFn: store.getProspects,
+        updateProspectFn: store.updateProspect,
+        configuredInboxes: ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>'],
+      }),
       sendOutreachStep: (opts) =>
         sendOutreachStep({
           ...opts,
@@ -511,7 +520,7 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
     assert.equal(sent.length, 1);
     assert.equal(sent[0].subject, 'Cornwell approved subject');
 
-    // 4. Separate Email Automation Panel renders 4-Step verification matrix + timing labels + valid client JS
+    // 4. Separate Email Automation Panel renders 4-Step verification matrix + timing labels + sender selector + valid client JS
     const autoRes = await fetch(`${base}/outreach/automation`);
     assert.equal(autoRes.status, 200);
     const autoHtml = await autoRes.text();
@@ -520,6 +529,12 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
     assert.match(autoHtml, /step-cell-11111111-1111-1111-1111-111111111111-4/);
     assert.match(autoHtml, /Verify All 4 ✓/);
     assert.match(autoHtml, /wsStageDelayInput/);
+    assert.match(autoHtml, /wsStageSenderSelect/);
+    assert.match(autoHtml, /quickSetStepSender/);
+    assert.match(autoHtml, /Auto \(50\/50/);
+    assert.match(autoHtml, /Will send via:/);
+    assert.match(autoHtml, /Balance 50\/50/);
+    assert.match(autoHtml, /From: value@/);
     assert.match(autoHtml, /Sent /);
     assert.match(autoHtml, /From: archit@suregreet\.com/);
     assert.match(autoHtml, /Inbox Split:/);
@@ -531,6 +546,50 @@ test('HTTP router serves clean Harvey-free dashboard HTML with valid client JS a
     for (const m of autoScripts) {
       new vm.Script(m[1]);
     }
+
+    // 4b. Selecting value@suregreet.com on Stage 2 + approving + sending routes Stage 2 via value@suregreet.com
+    const setSender2 = await fetch(`${base}/outreach/prospect/11111111-1111-1111-1111-111111111111/stage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stepNumber: 2,
+        senderEmail: 'value@suregreet.com',
+        action: 'approve',
+      }),
+    });
+    assert.equal(setSender2.status, 200);
+    const setSender2Json = await setSender2.json();
+    assert.equal(setSender2Json.stages['2'].senderEmail, 'value@suregreet.com');
+
+    const badSender = await fetch(`${base}/outreach/prospect/11111111-1111-1111-1111-111111111111/stage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stepNumber: 2,
+        senderEmail: 'not-an-email',
+        action: 'save',
+      }),
+    });
+    assert.equal(badSender.status, 400);
+
+    const okSend2 = await fetch(`${base}/outreach/send-step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prospectId: '11111111-1111-1111-1111-111111111111',
+        stepNumber: 2,
+        senderEmail: 'value@suregreet.com',
+      }),
+    });
+    assert.equal(okSend2.status, 200);
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].from || '', /value@suregreet\.com/);
+
+    // 4c. /outreach/balance-50-50 endpoint returns valid allocation summary
+    const balRes = await fetch(`${base}/outreach/balance-50-50`, { method: 'POST' });
+    assert.equal(balRes.status, 200);
+    const balJson = await balRes.json();
+    assert.equal(balJson.success, true);
 
     // 5. Legacy /outreach/preview redirects cleanly to /outreach/prospects
     const prevRes = await fetch(`${base}/outreach/preview?key=abc`, { redirect: 'manual' });
@@ -595,6 +654,404 @@ test('inbox load balancing picks least-used mailbox for Step 1 and pins Steps 2-
     configuredInboxes: inboxes,
   });
   assert.equal(pinnedStep2From, '"Archit — SureGreet" <archit@suregreet.com>');
+
+  // Explicit per-stage senderEmail override always wins when selected
+  const manualOverrideFrom = selectBalancedFromForStep({
+    step: 2,
+    stages: {
+      ...prospects[0].qual_breakdown.email_stages,
+      2: { status: 'approved', senderEmail: 'value@suregreet.com' },
+    },
+    prospects,
+    configuredInboxes: inboxes,
+  });
+  assert.equal(manualOverrideFrom, '"Archit — SureGreet" <value@suregreet.com>');
+});
+
+test('balanceProspects5050, getDueProspects, and automated queue dispatch split 50/50 across both inboxes', async () => {
+  const inboxes = ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>'];
+  const store = createInMemoryStore([
+    {
+      id: 'q-1',
+      clinic_name: 'Alpha HVAC',
+      doctor_name: 'Alex',
+      email: 'alex@alphahvac.com',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+    {
+      id: 'q-2',
+      clinic_name: 'Bravo HVAC',
+      doctor_name: 'Bob',
+      email: 'bob@bravohvac.com',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+    {
+      id: 'q-3',
+      clinic_name: 'Charlie HVAC',
+      doctor_name: 'Carl',
+      email: 'carl@charliehvac.com',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+    {
+      id: 'q-4',
+      clinic_name: 'Delta HVAC',
+      doctor_name: 'Dan',
+      email: 'dan@deltahvac.com',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+    {
+      id: 'q-unapproved',
+      clinic_name: 'Unapproved Lead',
+      doctor_name: 'Eve',
+      email: 'eve@unapproved.com',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+    {
+      id: 'q-placeholder',
+      clinic_name: 'Bad Email Lead',
+      doctor_name: 'Johndoe',
+      email: 'johndoe@email.com',
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    },
+  ]);
+
+  // Verify Step 1 only for q-1..q-4 and q-placeholder (leaving q-unapproved as draft)
+  const deps = { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect };
+  for (const id of ['q-1', 'q-2', 'q-3', 'q-4', 'q-placeholder']) {
+    await updateProspectStage(id, 1, { action: 'approve' }, deps);
+  }
+
+  // getDueProspects must return ONLY verified real-email pending rows (q-1..q-4), never draft or johndoe@
+  const dueList = await getDueProspects(10, {
+    supabaseFetchFn: async (query) => {
+      if (query.includes('status=eq.active')) return { ok: true, data: [] };
+      return { ok: true, data: [...store.rows.values()].filter((r) => r.status === 'pending') };
+    },
+  });
+  assert.deepEqual(
+    dueList.map((r) => r.id).sort(),
+    ['q-1', 'q-2', 'q-3', 'q-4']
+  );
+
+  // balanceProspects5050 assigns exact 50/50 split across ready leads
+  const bal = await balanceProspects5050({
+    getProspectsFn: store.getProspects,
+    updateProspectFn: store.updateProspect,
+    configuredInboxes: inboxes,
+  });
+  assert.equal(bal.success, true);
+  assert.equal(bal.totalEligible, 4);
+  const architAssigned = bal.allocations.filter((a) => a.senderEmail === 'archit@suregreet.com').length;
+  const valueAssigned = bal.allocations.filter((a) => a.senderEmail === 'value@suregreet.com').length;
+  assert.equal(architAssigned, 2);
+  assert.equal(valueAssigned, 2);
+
+  // Run automated queue worker sequentially -> must dispatch 2 from archit@ and 2 from value@!
+  const prevMinWait = process.env.DISPATCHER_MIN_WAIT_SEC;
+  const prevMaxWait = process.env.DISPATCHER_MAX_WAIT_SEC;
+  process.env.DISPATCHER_MIN_WAIT_SEC = '0';
+  process.env.DISPATCHER_MAX_WAIT_SEC = '0';
+  const dispatchedPayloads = [];
+  try {
+    const cronSummary = await runOutreachQueueWorker({
+      force: true,
+      _deps: {
+        getDueProspectsFn: async () => dueList.map((d) => store.rows.get(d.id)),
+        sendOutreachStepFn: ({ prospectId, stepNumber }) =>
+          sendOutreachStep({
+            prospectId,
+            stepNumber,
+            prospectOverride: store.rows.get(String(prospectId)),
+            getProspectsFn: store.getProspects,
+            configuredInboxes: inboxes,
+            sendEmailFn: async (p) => {
+              dispatchedPayloads.push(p);
+              return { success: true, messageId: p.messageId, from: p.from, provider: 'test' };
+            },
+            updateProspectFn: store.updateProspect,
+            sendTelegramFn: async () => ({ ok: true }),
+          }),
+      },
+    });
+    assert.equal(cronSummary.processedCount, 4);
+    assert.equal(dispatchedPayloads.length, 4);
+    const architSent = dispatchedPayloads.filter((p) => String(p.from).includes('archit@suregreet.com')).length;
+    const valueSent = dispatchedPayloads.filter((p) => String(p.from).includes('value@suregreet.com')).length;
+    assert.equal(architSent, 2);
+    assert.equal(valueSent, 2);
+  } finally {
+    if (prevMinWait === undefined) delete process.env.DISPATCHER_MIN_WAIT_SEC;
+    else process.env.DISPATCHER_MIN_WAIT_SEC = prevMinWait;
+    if (prevMaxWait === undefined) delete process.env.DISPATCHER_MAX_WAIT_SEC;
+    else process.env.DISPATCHER_MAX_WAIT_SEC = prevMaxWait;
+  }
+});
+
+test('trade-to-hook isolation blocks AC/HVAC copy in roofing/plumbing and validates all 17 audited prospects', async () => {
+  // 1. Roofing prospect with legacy corrupted "Emergency AC Repair" observation must NEVER emit AC/HVAC terms
+  const roofingProspect = {
+    id: 'roof-1',
+    clinic_name: 'ohioroofingsolutions.com',
+    doctor_name: 'Columbus Heating (Owner)',
+    email: 'ohioroofingsolutions@gmail.com',
+    city: 'Groveport, OH',
+    niche: 'roofing',
+    specific_observation: 'Noticed your team handles high-ticket Emergency AC Repair, while after-hours calls risk hitting voicemail.',
+  };
+  assert.equal(normalizeBusinessName(roofingProspect.clinic_name), 'Ohio Roofing Solutions');
+  assert.equal(isPlaceholderOwnerName('Columbus Heating (Owner)', 'TemperaturePro Columbus', 'Columbus, OH'), true);
+  assert.equal(isPlaceholderOwnerName('Katy Residents (Owner)', 'AMS A/C & Heating', 'Katy, TX'), true);
+
+  const roofStages = generatePersonalizedStages(roofingProspect);
+  for (const step of [1, 2, 3, 4]) {
+    const st = roofStages[String(step)];
+    const combined = `${st.subject} ${st.body}`;
+    assert.equal(/\b(ac repair|air conditioning|hvac|furnace|water heater|patient)\b/i.test(combined), false);
+    const v = validateStageCopy({
+      subject: st.subject,
+      body: st.body,
+      stageNumber: step,
+      stage1Subject: roofStages['1'].subject,
+      niche: 'roofing',
+    });
+    assert.equal(v.valid, true, `Roofing Stage ${step} failed validation: ${v.errors.join('; ')}`);
+  }
+  assert.match(roofStages['1'].body, /^Hey team at Ohio Roofing Solutions,/);
+
+  // 2. Plumbing prospect stays 100% plumbing-specific and passes validateStageCopy
+  const plumbingStages = generatePersonalizedStages({
+    id: 'plumb-1',
+    clinic_name: 'Allred Brothers Plumbing Specialties',
+    doctor_name: 'John Allred',
+    email: 'john@allred.com',
+    city: 'McKinney, TX',
+    niche: 'plumbing',
+  });
+  for (const step of [1, 2, 3, 4]) {
+    const st = plumbingStages[String(step)];
+    assert.equal(/\b(ac repair|hvac|furnace|roofing|shingles)\b/i.test(`${st.subject} ${st.body}`), false);
+    const v = validateStageCopy({
+      subject: st.subject,
+      body: st.body,
+      stageNumber: step,
+      stage1Subject: plumbingStages['1'].subject,
+      niche: 'plumbing',
+    });
+    assert.equal(v.valid, true, `Plumbing Stage ${step} failed validation: ${v.errors.join('; ')}`);
+  }
+
+  // 3. validateStageCopy blocks banned AI clichés, punctuation violations, and cross-trade leaks
+  const badCopy = validateStageCopy({
+    subject: 'after-hours calls',
+    body: 'Hey Adam,\n\nI hope this email finds you well! Reaching out—do you want seamless Emergency AC Repair? Worth a look?\n\nBest,\nArchit',
+    stageNumber: 1,
+    niche: 'roofing',
+  });
+  assert.equal(badCopy.valid, false);
+  assert.ok(badCopy.errors.length >= 4);
+
+  const store = createInMemoryStore([roofingProspect]);
+  const saveBlocked = await updateProspectStage(
+    'roof-1',
+    1,
+    { subject: 'Groveport roof calls', body: 'Hey team,\n\nQuick question about Emergency AC Repair in Columbus!\n\nBest,\nArchit', action: 'save' },
+    { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect }
+  );
+  assert.equal(saveBlocked.success, false);
+  assert.equal(saveBlocked.statusCode, 400);
+
+  // 4. All 17 audited prospects × 4 stages (68 stages) strictly pass validateStageCopy() and stay in draft status
+  assert.equal(AUDITED_PROSPECTS.length, 17);
+  for (const entry of AUDITED_PROSPECTS) {
+    const built = buildAuditedProspectStages(entry);
+    for (const step of [1, 2, 3, 4]) {
+      const st = built[String(step)];
+      assert.equal(st.status, 'draft');
+      const v = validateStageCopy({
+        subject: st.subject,
+        body: st.body,
+        stageNumber: step,
+        stage1Subject: built['1'].subject,
+        niche: entry.niche,
+      });
+      assert.equal(v.valid, true, `#${entry.key} ${entry.clinicName} S${step} failed: ${v.errors.join('; ')}`);
+      assert.ok(v.wordCount <= 75, `#${entry.key} S${step} exceeded 75 words: ${v.wordCount}`);
+      if (step >= 2) {
+        assert.ok(v.wordCount <= 65, `#${entry.key} S${step} follow-up exceeded 65 words: ${v.wordCount}`);
+      }
+      assert.equal(v.emDashes, 0);
+      assert.equal(v.exclamations, 0);
+      assert.ok(v.questionMarks <= 1);
+    }
+  }
+});
+
+test('runOutreachQueueWorker dynamically alternates Auto Step-1 leads 50/50 across both inboxes without pre-pinning', async () => {
+  const inboxes = ['"Archit — SureGreet" <archit@suregreet.com>', '"Archit — SureGreet" <value@suregreet.com>'];
+  const store = createInMemoryStore(
+    [1, 2, 3, 4].map((i) => ({
+      id: `auto-${i}`,
+      clinic_name: `Auto HVAC ${i}`,
+      doctor_name: `Owner ${i}`,
+      email: `owner${i}@autohvac${i}.com`,
+      status: 'pending',
+      current_step: 0,
+      qual_breakdown: {},
+    }))
+  );
+  for (let i = 1; i <= 4; i++) {
+    await updateProspectStage(`auto-${i}`, 1, { action: 'approve' }, { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect });
+  }
+  const prevMinWait = process.env.DISPATCHER_MIN_WAIT_SEC;
+  const prevMaxWait = process.env.DISPATCHER_MAX_WAIT_SEC;
+  process.env.DISPATCHER_MIN_WAIT_SEC = '0';
+  process.env.DISPATCHER_MAX_WAIT_SEC = '0';
+  const dispatchedFroms = [];
+  try {
+    const summary = await runOutreachQueueWorker({
+      force: true,
+      _deps: {
+        getDueProspectsFn: async () => [...store.rows.values()],
+        sendOutreachStepFn: ({ prospectId, stepNumber }) =>
+          sendOutreachStep({
+            prospectId,
+            stepNumber,
+            prospectOverride: store.rows.get(String(prospectId)),
+            getProspectsFn: store.getProspects,
+            configuredInboxes: inboxes,
+            sendEmailFn: async (p) => {
+              dispatchedFroms.push(p.from);
+              return { success: true, messageId: p.messageId, from: p.from, provider: 'test' };
+            },
+            updateProspectFn: store.updateProspect,
+            sendTelegramFn: async () => ({ ok: true }),
+          }),
+      },
+    });
+    assert.equal(summary.processedCount, 4);
+    assert.deepEqual(dispatchedFroms, [
+      '"Archit — SureGreet" <archit@suregreet.com>',
+      '"Archit — SureGreet" <value@suregreet.com>',
+      '"Archit — SureGreet" <archit@suregreet.com>',
+      '"Archit — SureGreet" <value@suregreet.com>',
+    ]);
+  } finally {
+    if (prevMinWait === undefined) delete process.env.DISPATCHER_MIN_WAIT_SEC;
+    else process.env.DISPATCHER_MIN_WAIT_SEC = prevMinWait;
+    if (prevMaxWait === undefined) delete process.env.DISPATCHER_MAX_WAIT_SEC;
+    else process.env.DISPATCHER_MAX_WAIT_SEC = prevMaxWait;
+  }
+});
+
+test('trade-to-hook isolation blocks AC/HVAC copy in roofing/plumbing and validates all 17 audited prospects', async () => {
+  // 1. Roofing prospect with legacy corrupted "Emergency AC Repair" observation must NEVER emit AC/HVAC terms
+  const roofingProspect = {
+    id: 'roof-1',
+    clinic_name: 'ohioroofingsolutions.com',
+    doctor_name: 'Columbus Heating (Owner)',
+    email: 'ohioroofingsolutions@gmail.com',
+    city: 'Groveport, OH',
+    niche: 'roofing',
+    specific_observation: 'Noticed your team handles high-ticket Emergency AC Repair, while after-hours calls risk hitting voicemail.',
+  };
+  assert.equal(normalizeBusinessName(roofingProspect.clinic_name), 'Ohio Roofing Solutions');
+  assert.equal(isPlaceholderOwnerName('Columbus Heating (Owner)', 'TemperaturePro Columbus', 'Columbus, OH'), true);
+  assert.equal(isPlaceholderOwnerName('Katy Residents (Owner)', 'AMS A/C & Heating', 'Katy, TX'), true);
+
+  const roofStages = generatePersonalizedStages(roofingProspect);
+  for (const step of [1, 2, 3, 4]) {
+    const st = roofStages[String(step)];
+    const combined = `${st.subject} ${st.body}`;
+    assert.equal(/\b(ac repair|air conditioning|hvac|furnace|water heater|patient)\b/i.test(combined), false);
+    const v = validateStageCopy({
+      subject: st.subject,
+      body: st.body,
+      stageNumber: step,
+      stage1Subject: roofStages['1'].subject,
+      niche: 'roofing',
+    });
+    assert.equal(v.valid, true, `Roofing Stage ${step} failed validation: ${v.errors.join('; ')}`);
+  }
+  assert.match(roofStages['1'].body, /^Hey team at Ohio Roofing Solutions,/);
+
+  // 2. Plumbing prospect stays 100% plumbing-specific and passes validateStageCopy
+  const plumbingStages = generatePersonalizedStages({
+    id: 'plumb-1',
+    clinic_name: 'Allred Brothers Plumbing Specialties',
+    doctor_name: 'John Allred',
+    email: 'john@allred.com',
+    city: 'McKinney, TX',
+    niche: 'plumbing',
+  });
+  for (const step of [1, 2, 3, 4]) {
+    const st = plumbingStages[String(step)];
+    assert.equal(/\b(ac repair|hvac|furnace|roofing|shingles)\b/i.test(`${st.subject} ${st.body}`), false);
+    const v = validateStageCopy({
+      subject: st.subject,
+      body: st.body,
+      stageNumber: step,
+      stage1Subject: plumbingStages['1'].subject,
+      niche: 'plumbing',
+    });
+    assert.equal(v.valid, true, `Plumbing Stage ${step} failed validation: ${v.errors.join('; ')}`);
+  }
+
+  // 3. validateStageCopy blocks banned AI clichés, punctuation violations, and cross-trade leaks
+  const badCopy = validateStageCopy({
+    subject: 'after-hours calls',
+    body: 'Hey Adam,\n\nI hope this email finds you well! Reaching out—do you want seamless Emergency AC Repair? Worth a look?\n\nBest,\nArchit',
+    stageNumber: 1,
+    niche: 'roofing',
+  });
+  assert.equal(badCopy.valid, false);
+  assert.ok(badCopy.errors.length >= 4);
+
+  const store = createInMemoryStore([roofingProspect]);
+  const saveBlocked = await updateProspectStage(
+    'roof-1',
+    1,
+    { subject: 'Groveport roof calls', body: 'Hey team,\n\nQuick question about Emergency AC Repair in Columbus!\n\nBest,\nArchit', action: 'save' },
+    { getProspectFn: store.getProspectById, updateProspectFn: store.updateProspect }
+  );
+  assert.equal(saveBlocked.success, false);
+  assert.equal(saveBlocked.statusCode, 400);
+
+  // 4. All 17 audited prospects × 4 stages (68 stages) strictly pass validateStageCopy() and stay in draft status
+  assert.equal(AUDITED_PROSPECTS.length, 17);
+  for (const entry of AUDITED_PROSPECTS) {
+    const built = buildAuditedProspectStages(entry);
+    for (const step of [1, 2, 3, 4]) {
+      const st = built[String(step)];
+      assert.equal(st.status, 'draft');
+      const v = validateStageCopy({
+        subject: st.subject,
+        body: st.body,
+        stageNumber: step,
+        stage1Subject: built['1'].subject,
+        niche: entry.niche,
+      });
+      assert.equal(v.valid, true, `#${entry.key} ${entry.clinicName} S${step} failed: ${v.errors.join('; ')}`);
+      assert.ok(v.wordCount <= 75, `#${entry.key} S${step} exceeded 75 words: ${v.wordCount}`);
+      if (step >= 2) {
+        assert.ok(v.wordCount <= 65, `#${entry.key} S${step} follow-up exceeded 65 words: ${v.wordCount}`);
+      }
+      assert.equal(v.emDashes, 0);
+      assert.equal(v.exclamations, 0);
+      assert.ok(v.questionMarks <= 1);
+    }
+  }
 });
 
 test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 caps via pagination', async () => {
@@ -626,6 +1083,7 @@ test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 
     return { ok: true, status: 200, data: filtered.slice(offsetVal, offsetVal + limitVal) };
   };
 
+  // 1. Default getProspects() returns ALL 2,350 rows across 3 PostgREST pages without stopping at 100 or 1000
   const allRows = await getProspects({ supabaseFetchFn: mockSupabaseFetch });
   assert.equal(allRows.length, totalMockRows);
   assert.equal(seenQueries.length, 3);
@@ -633,12 +1091,14 @@ test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 
   assert.ok(seenQueries[1].includes('offset=1000'));
   assert.ok(seenQueries[2].includes('offset=2000'));
 
+  // 2. Status filter + explicit finite limit still work accurately
   const pendingRows = await getProspects({ status: 'pending', supabaseFetchFn: mockSupabaseFetch });
   assert.equal(pendingRows.length, 300);
 
   const limitedRows = await getProspects({ limit: 50, supabaseFetchFn: mockSupabaseFetch });
   assert.equal(limitedRows.length, 50);
 
+  // 3. Dedupe index and live pipeline snapshot also load >1,000 / >500 rows without truncation
   const dedupeMap = await getProspectDedupeIndex(null, { supabaseFetchFn: mockSupabaseFetch });
   assert.equal(dedupeMap.size, totalMockRows);
 
@@ -647,6 +1107,7 @@ test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 
   assert.equal(snapshot.pendingLeads, 300);
   assert.equal(snapshot.activeLeads, totalMockRows - 300);
 
+  // 4. Router /automation and /prospects endpoints forward unlimited lists when backed by un-capped getProspects
   const app = express();
   app.use(express.json());
   app.use(
@@ -671,13 +1132,16 @@ test('getProspects, dedupe index, snapshot, and list routes remove 100/500/1000 
   }
 });
 
-test('starting Step 1 automates Steps 1-4 end-to-end, respects sending windows, skips held leads, and enforces DB cooldown', async () => {
-  assert.equal(isWithinSendingWindow('2026-12-22T11:15:00Z'), true);
-  assert.equal(isWithinSendingWindow('2026-12-22T22:45:00Z'), true);
-  assert.equal(isWithinSendingWindow('2026-12-22T10:45:00Z'), false);
-  assert.equal(isWithinSendingWindow('2026-12-23T01:45:00Z'), false);
-  assert.equal(isWithinSendingWindow('2026-12-26T17:00:00Z'), false);
 
+test('starting Step 1 automates Steps 1-4 end-to-end, respects sending windows, skips held leads, and enforces DB cooldown', async () => {
+  // 1. Sending window covers Mon-Fri 6:00 AM - 8:30 PM EST (including early morning + late afternoon follow-up windows)
+  assert.equal(isWithinSendingWindow('2026-12-22T11:15:00Z'), true); // Tue 6:15 AM EST
+  assert.equal(isWithinSendingWindow('2026-12-22T22:45:00Z'), true); // Tue 5:45 PM EST
+  assert.equal(isWithinSendingWindow('2026-12-22T10:45:00Z'), false); // Tue 5:45 AM EST
+  assert.equal(isWithinSendingWindow('2026-12-23T01:45:00Z'), false); // Tue 8:45 PM EST
+  assert.equal(isWithinSendingWindow('2026-12-26T17:00:00Z'), false); // Sat noon EST
+
+  // 2. Approving Step 1 on a pending lead arms Steps 2-4 cleanly and worker completes Steps 1 -> 2 -> 3 -> 4
   const store = createInMemoryStore([
     {
       id: 'held-active',
@@ -715,11 +1179,14 @@ test('starting Step 1 automates Steps 1-4 end-to-end, respects sending windows, 
   assert.equal(s1Res.stages['3'].status, 'approved');
   assert.equal(s1Res.stages['4'].status, 'approved');
 
+  // Re-verifying Step 1 does NOT overwrite explicit manual Unverify hold on Step 3
   await updateProspectStage('seq-1', 3, { action: 'unapprove' }, deps);
   await updateProspectStage('seq-1', 1, { action: 'approve' }, deps);
   assert.equal((await store.getProspectById('seq-1')).qual_breakdown.email_stages['3'].status, 'draft');
+  // Re-approve Step 3 so full 4-step sequence completes
   await updateProspectStage('seq-1', 3, { action: 'approve' }, deps);
 
+  // Cooldown check: recent send 60s ago triggers cooldown_active when force=false
   const cooldownRes = await runOutreachQueueWorker({
     force: false,
     _deps: {
@@ -729,6 +1196,7 @@ test('starting Step 1 automates Steps 1-4 end-to-end, respects sending windows, 
   });
   assert.equal(cooldownRes.status, 'cooldown_active');
 
+  // getDueProspects must skip 'held-active' (manual draft hold) and return ready 'seq-1' instead!
   const fetchSim = async (endpoint) => {
     if (endpoint.includes('status=eq.active')) {
       return {

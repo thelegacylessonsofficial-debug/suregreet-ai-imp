@@ -66,6 +66,7 @@ export function renderSaasShell({
     { id: 'pipeline', label: 'Pipeline CRM', href: `/outreach/prospects${keyQuery}`, icon: 'pipeline', count: String(dynamicCounts?.pipeline ?? '') },
     { id: 'automation', label: 'Email Automation', href: `/outreach/automation${keyQuery}`, icon: 'mail', count: String(dynamicCounts?.automation ?? '4-Step') },
     { id: 'scraper', label: 'Lead Hunter', href: `/scraper/dashboard${keyQuery}`, icon: 'hunter', count: 'Live' },
+    { id: 'ad-intel', label: 'Ad Intelligence', href: `/ad-intel${keyQuery}`, icon: 'bolt', badge: 'Shareable', targetBlank: true },
   ];
 
   const sidebarLinksHtml = navItems
@@ -76,7 +77,7 @@ export function renderSaasShell({
         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border border-transparent font-medium';
 
       return `
-      <a href="${item.href}" id="nav-item-${item.id}" class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition duration-150 group ${activeClass}">
+      <a href="${item.href}" id="nav-item-${item.id}"${item.targetBlank ? ' target="_blank" rel="noopener noreferrer"' : ''} class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition duration-150 group ${activeClass}">
         <div class="flex items-center gap-2.5">
           <span class="${isActive ? 'text-[var(--accent-emerald)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition'}">
             ${getSvgIcon(item.icon, 'w-4 h-4')}

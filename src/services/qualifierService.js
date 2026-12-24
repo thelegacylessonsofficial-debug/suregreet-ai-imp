@@ -33,8 +33,93 @@ export const FREE_WEBMAIL_DOMAINS = new Set([
 ]);
 
 export const FAKE_EMAIL_LOCALS = new Set([
-  'johndoe', 'janedoe', 'test', 'example', 'sample', 'demo', 'user', 'yourname', 'name', 'email', 'nobody', 'noone',
+  'johndoe', 'janedoe', 'jdoe', 'test', 'example', 'sample', 'demo', 'user', 'yourname', 'your', 'name', 'email', 'nobody', 'noone', 'noreply', 'no-reply',
 ]);
+
+const GEO_TRADE_PLACEHOLDER_WORDS = new Set([
+  'doctor', 'owner', 'founder', 'director', 'medical', 'operations', 'lead', 'manager', 'admin', 'team',
+  'info', 'johndoe', 'janedoe', 'jdoe', 'unknown', 'test', 'residents', 'homeowners', 'customers',
+  'hvac', 'heating', 'cooling', 'air', 'conditioning', 'plumbing', 'plumber', 'plumbers',
+  'roofing', 'roofer', 'roofers', 'roof', 'electrical', 'electric', 'electrician', 'mechanical',
+  'restoration', 'service', 'services', 'solutions', 'specialties', 'company', 'contractor', 'contractors',
+  'llc', 'inc', 'corp', 'co', 'office', 'dispatch', 'emergency', 'total', 'best', 'premier', 'complete',
+  'comfort', 'quality', 'local', 'shop', 'columbus', 'nashville', 'katy', 'carmel', 'indianapolis',
+  'mckinney', 'plano', 'prosper', 'brentwood', 'pickerington', 'groveport', 'dublin', 'zionsville',
+  'texas', 'tx', 'ohio', 'oh', 'tennessee', 'tn', 'indiana', 'in', 'arizona', 'az', 'phoenix',
+]);
+
+const TEMPLATE_OR_AGENCY_RE = /(?:%%|\{\{|\}\}|\bsitename\b|clickwisedesign|\bweb\s*design\b|\bdesign\b|\bagency\b|\bseo\b|\bmarketing\b)/i;
+
+/**
+ * Shared single source of truth for detecting blank, generic, domain-slug,
+ * or city/trade-only synthetic owner names (e.g. "Columbus Heating", "Katy Residents").
+ */
+export function isPlaceholderOwnerName(ownerName = '', businessName = '', city = '') {
+  const raw = String(ownerName || '').trim();
+  if (!raw) return true;
+  if (
+    /^(doctor|owner|founder|director|medical director|operations lead|operations manager|manager|admin|team|info|johndoe|janedoe|jdoe|unknown|test)\b/i.test(
+      raw
+    ) ||
+    raw.includes('Medical Director') ||
+    raw.includes('Operations Lead') ||
+    raw.includes('Operations Manager') ||
+    raw.toLowerCase().startsWith('owner') ||
+    /(?:%%|\{\{|\}\}|\bsitename\b)/i.test(raw)
+  ) {
+    return true;
+  }
+
+  const stripped = raw.replace(/\s*\([^)]+\)\s*$/g, '').trim();
+  const strippedLower = stripped.toLowerCase();
+  if (
+    !strippedLower ||
+    /^(?:johndoe|janedoe|jdoe|unknown|owner|admin|office|info|contact|service|sales|dispatch|email)$/i.test(strippedLower)
+  ) {
+    return true;
+  }
+
+  const bizSlug = String(businessName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ownerSlug = strippedLower.replace(/[^a-z0-9]/g, '');
+  if (bizSlug && ownerSlug && ownerSlug.length >= 5 && (bizSlug.startsWith(ownerSlug) || ownerSlug.startsWith(bizSlug.slice(0, 8)))) {
+    return true;
+  }
+
+  const contextTokens = new Set([
+    ...GEO_TRADE_PLACEHOLDER_WORDS,
+    ...String(businessName || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean),
+    ...String(city || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean),
+  ]);
+  const ownerWords = strippedLower.split(/[^a-z0-9]+/).filter(Boolean);
+  if (ownerWords.length > 0 && ownerWords.every((w) => contextTokens.has(w))) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Reject leads carrying template tokens (%%, {{, sitename) or web/marketing agency signatures.
+ */
+export function isBlockedAgencyOrTemplateLead({ clinicName = '', url = '', email = '', visibleText = '' } = {}) {
+  const name = String(clinicName || '').trim();
+  const rawUrl = String(url || '').trim();
+  const rawEmail = String(email || '').trim();
+
+  if (/(?:%%|\{\{|\}\}|\bsitename\b)/i.test(`${name} ${rawEmail}`)) {
+    return { blocked: true, reason: `Template token detected in lead ("${name || rawEmail}")` };
+  }
+  if (/clickwisedesign|digitalwebpromo/i.test(`${name} ${rawUrl} ${rawEmail}`)) {
+    return { blocked: true, reason: `Web/marketing agency domain blocked ("${name || rawUrl}")` };
+  }
+  if (TEMPLATE_OR_AGENCY_RE.test(name) && !/\b(?:design[- ]build\s+hvac)\b/i.test(name)) {
+    return { blocked: true, reason: `Non-contractor agency or template business name ("${name}")` };
+  }
+  if (visibleText && /\b(?:web\s+design\s+services|seo\s+agency|digital\s+marketing\s+agency|shopify\s+agency)\b/i.test(visibleText)) {
+    return { blocked: true, reason: 'Website content belongs to a web/marketing agency' };
+  }
+  return { blocked: false, reason: null };
+}
 
 export const GENERIC_EMAIL_LOCALS = new Set([
   'info', 'service', 'services', 'sales', 'office', 'support', 'contact', 'admin',
@@ -548,12 +633,11 @@ function evaluateOwnerIdentity(lead) {
   const [emailLocal = '', emailDomain = ''] = email.includes('@') ? email.split('@') : ['', ''];
   const isGenericEmail = !emailLocal || GENERIC_EMAIL_LOCALS.has(emailLocal);
   const isFreeWebmail = Boolean(emailDomain && FREE_WEBMAIL_DOMAINS.has(emailDomain));
-  const isFakeEmail = Boolean(emailLocal && FAKE_EMAIL_LOCALS.has(emailLocal));
-  const isPlaceholderDoc =
-    !doc ||
-    doc.length < 3 ||
-    /^(owner\s*\/\s*operations|operations lead|medical director|local service|team at|owner$|unknown)/i.test(doc) ||
-    doc.includes('Operations Lead');
+  const isFakeEmail =
+    Boolean(emailLocal && FAKE_EMAIL_LOCALS.has(emailLocal)) ||
+    /^email(?:info|sales|contact|admin|service|support|office|hello)/i.test(emailLocal) ||
+    /^(?:com|net|org|io|co|biz|info|us)[a-z]{2,}$/i.test(emailDomain.split('.').pop() || '');
+  const isPlaceholderDoc = isPlaceholderOwnerName(doc, lead.clinicName || '', lead.city || '');
 
   const hasVerifiedOwnerName = !isPlaceholderDoc;
   const hasPhone = Boolean(lead.phone);
@@ -701,6 +785,16 @@ export function qualifyLead(lead, auditData = null, minScore = DEFAULT_QUALIFY_T
     COMPETITOR_AI_AND_CALLCENTER_PATTERNS.some((p) => p.test(visibleText));
   if (hasCompetitorAi) {
     blocklistHits.push('Existing Voice AI or dedicated 24/7 call center detected');
+  }
+
+  const agencyBlock = isBlockedAgencyOrTemplateLead({
+    clinicName: lead.clinicName,
+    url: lead.url,
+    email: lead.email,
+    visibleText,
+  });
+  if (agencyBlock.blocked) {
+    blocklistHits.push(agencyBlock.reason);
   }
 
   const brokerCheck = isKeywordStuffedLeadBroker(lead.clinicName, streetAddress, lead.url, visibleText);

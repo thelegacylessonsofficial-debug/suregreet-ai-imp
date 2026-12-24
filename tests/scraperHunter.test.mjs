@@ -22,6 +22,12 @@ import {
   buildHuntJobState,
 } from '../src/services/leadHunterService.js';
 import { runDigitalAudit } from '../src/services/auditorService.js';
+import {
+  isBlockedAgencyOrTemplateLead,
+  isSendableEmail,
+  normalizeBusinessName,
+} from '../src/services/stageSequenceService.js';
+import { formatSalutation } from '../src/templates/outreachTemplates.js';
 
 test('cal.com boundary detection prevents mechanical domains from triggering Google Calendar', () => {
   assert.equal(hasLiveSchedulerInText('Visit https://missionmechanical.com for service'), false);
@@ -468,4 +474,57 @@ test('24-col Google Maps plumbing updates: Book online ServiceTitan/HousecallPro
   assert.equal(indianaFlow.breakdown.painSignals.subScores.staticForm, 0);
   assert.equal(indianaFlow.breakdown.compatibility, undefined);
   assert.equal(indianaFlow.schedulingStack.stackName, 'Housecall Pro');
+});
+
+test('scraper/auditor hygiene rejects %%sitename%%, clickwisedesign, concatenated/fake emails, and AC copy on roofing leads', async () => {
+  // 1. Malformed concatenated & synthetic emails blocked deterministically
+  assert.equal(isSendableEmail('emailinfo@clickwisedesign.comsales'), false);
+  assert.equal(isSendableEmail('jdoe@email.com'), false);
+  assert.equal(isSendableEmail('johndoe@email.com'), false);
+  assert.equal(isSendableEmail('test@roofing.com'), false);
+  assert.equal(isSendableEmail('noreply@roofing.com'), false);
+  assert.equal(isSendableEmail('your@email.com'), false);
+  assert.equal(isSendableEmail('adam@robinsroofingservices.com'), true);
+
+  // 2. Template tokens & web/marketing agencies rejected before CRM insert
+  assert.equal(isBlockedAgencyOrTemplateLead({ clinicName: '%%sitename%%', email: 'emailinfo@clickwisedesign.comsales' }).blocked, true);
+  assert.equal(isBlockedAgencyOrTemplateLead({ clinicName: 'Click Wise Design', url: 'https://clickwisedesign.com' }).blocked, true);
+
+  const agencyCommit = await commitLeadToSupabase({
+    url: 'https://clickwisedesign.com',
+    clinicName: '%%sitename%%',
+    phone: '(469) 854-0025',
+    email: 'emailinfo@clickwisedesign.comsales',
+    niche: 'roofing',
+    qualification: { score: 83, grade: 'A', qualified: true },
+  });
+  assert.equal(agencyCommit.success, false);
+  assert.equal(agencyCommit.disqualified, true);
+
+  const fakeEmailCommit = await commitLeadToSupabase({
+    url: 'https://allredbrothersplumbing.com',
+    clinicName: 'Allred Brothers Plumbing Specialties',
+    phone: '(214) 491-5422',
+    email: 'jdoe@email.com',
+    niche: 'plumbing',
+    qualification: { score: 65, grade: 'B', qualified: true },
+  });
+  assert.equal(fakeEmailCommit.success, false);
+  assert.equal(fakeEmailCommit.noEmail, true);
+
+  // 3. Domain business name normalization & city/trade fake owner fallback
+  assert.equal(normalizeBusinessName('ohioroofingsolutions.com'), 'Ohio Roofing Solutions');
+  assert.equal(
+    formatSalutation('Columbus Heating (Owner)', 'TemperaturePro Columbus', 'hvac', 'Columbus, OH'),
+    'team at TemperaturePro Columbus'
+  );
+
+  // 4. Roofing audit never falls back to Emergency AC Repair
+  const roofAudit = await runDigitalAudit({
+    url: 'https://advantageroofingtx.com',
+    niche: 'roofing',
+    htmlContent: '<html><body><h1>Advantage Roofing</h1><p>24/7 storm roof repair and roof inspections in Katy TX.</p></body></html>',
+  });
+  assert.equal(roofAudit.success, true);
+  assert.equal(/ac repair|hvac|furnace/i.test(`${roofAudit.primaryService} ${roofAudit.specificObservation}`), false);
 });

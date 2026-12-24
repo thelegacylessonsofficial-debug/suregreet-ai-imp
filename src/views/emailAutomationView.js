@@ -12,21 +12,29 @@ import {
   enrichProspectsForView,
   escapeHtml,
   formatSenderMailboxBadgeHtml,
+  getAvailableSenderEmails,
+  getPredictedStepSender,
   getStageBadgeClass,
   getStageStatusLabel,
   getStepTimelineText,
   renderEmailWorkspaceModalsAndScripts,
+  renderStepSenderSelectHtml,
   serializeProspectsForClient,
 } from './emailWorkspaceShared.js';
 
-function renderStepCellHtml(p, stepNum) {
+function renderStepCellHtml(p, stepNum, availableSenderEmails = [], defaultNextEmail = '') {
   const st = p.stages[String(stepNum)];
   const cls = getStageBadgeClass(st.status);
   const isSent = st.status === 'sent';
   const isApproved = st.status === 'approved';
   const statusText = isApproved ? '✓ Verified' : getStageStatusLabel(st.status);
   const timelineText = getStepTimelineText(p, stepNum);
-  const senderBadgeHtml = isSent ? formatSenderMailboxBadgeHtml(st.sentFrom) : '';
+  const predictedEmail = getPredictedStepSender(p, stepNum, defaultNextEmail);
+  const senderControlHtml = isSent
+    ? formatSenderMailboxBadgeHtml(st.sentFrom)
+    : st.status !== 'skipped'
+    ? renderStepSenderSelectHtml(p.id, stepNum, st.senderEmail || '', availableSenderEmails, predictedEmail)
+    : '';
 
   const actionBtn = isSent
     ? `<span class="text-[10px] font-mono text-blue-300">Locked</span>`
@@ -50,7 +58,7 @@ function renderStepCellHtml(p, stepNum) {
         <p class="text-[10px] font-mono ${isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]'} truncate max-w-[185px]" title="${escapeHtml(timelineText)}">
           ${escapeHtml(timelineText)}
         </p>
-        ${senderBadgeHtml}
+        ${senderControlHtml}
       </div>
     </td>
   `;
@@ -63,6 +71,7 @@ export function renderEmailAutomationHtml({
   authKey = '',
 }) {
   const enrichedList = enrichProspectsForView(list);
+  const availableSenderEmails = getAvailableSenderEmails(mailerState);
   const total = enrichedList.length;
   const emailReadyCount = enrichedList.filter((p) => p.emailReady).length;
   const needsEmailCount = total - emailReadyCount;
@@ -81,6 +90,10 @@ export function renderEmailAutomationHtml({
   };
 
   const inboxStats = computeInboxSendStats(enrichedList, mailerState.activeInboxes || []);
+  const nextAutoEmail =
+    [...inboxStats].sort((a, b) => a.todaySent - b.todaySent || a.totalSent - b.totalSent || a.orderIndex - b.orderIndex)[0]?.email ||
+    availableSenderEmails[0] ||
+    '';
   const inboxBalanceHtml = inboxStats.length
     ? inboxStats
         .map(
@@ -157,6 +170,10 @@ export function renderEmailAutomationHtml({
           <button type="button" onclick="openAddProspectModal()" class="px-3.5 py-2 rounded-xl bg-[var(--accent-emerald)] hover:opacity-90 text-black font-extrabold text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer">
             ${getSvgIcon('plus', 'w-3.5 h-3.5')}
             <span>Add Prospect</span>
+          </button>
+          <button type="button" onclick="balanceAll5050()" id="btnBalance5050" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-bold text-[var(--accent-cyan)] transition flex items-center gap-1.5 cursor-pointer" title="Split verified ready leads evenly 50/50 between archit@ and value@">
+            ${getSvgIcon('sliders', 'w-3.5 h-3.5')}
+            <span>Balance 50/50</span>
           </button>
           <button type="button" onclick="triggerOutreachWorker(true)" id="btnTriggerWorker" class="px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer">
             ${getSvgIcon('play', 'w-3.5 h-3.5 text-cyan-400')}
@@ -274,19 +291,19 @@ export function renderEmailAutomationHtml({
                     <!-- Editable Email -->
                     <td class="py-3.5 px-4 align-top" id="auto-email-${escapeHtml(p.id)}">
                       <button type="button" onclick="openEmailWorkspace('${escapeHtml(p.id)}', 1, 'wsEmailInput')" class="text-left group cursor-pointer">
-                        <div class="font-mono text-[11px] ${p.emailReady ? 'text-[var(--accent-cyan)]' : 'text-amber-400'} truncate max-w-[190px] group-hover:underline" title="${escapeHtml(p.email || 'Add email')}">
-                          ${escapeHtml(p.email || 'Add Email')}
+                        <div class="font-mono text-[11px] ${p.emailReady ? 'text-[var(--accent-cyan)]' : 'text-amber-400'} truncate max-w-[190px] group-hover:underline" title="${escapeHtml(p.email || 'Missing Email')}">
+                          ${escapeHtml(p.email || 'Missing Email')}
                         </div>
                         <div class="text-[10px] ${p.emailReady ? 'text-emerald-400' : 'text-amber-400'} font-mono">
-                          ${p.emailReady ? 'Ready' : 'Needs Real Email'}
+                          ${p.emailReady ? 'Ready' : p.email ? 'Needs Real Email' : 'Missing Email'}
                         </div>
                       </button>
                     </td>
 
-                    ${renderStepCellHtml(p, 1)}
-                    ${renderStepCellHtml(p, 2)}
-                    ${renderStepCellHtml(p, 3)}
-                    ${renderStepCellHtml(p, 4)}
+                    ${renderStepCellHtml(p, 1, availableSenderEmails, nextAutoEmail)}
+                    ${renderStepCellHtml(p, 2, availableSenderEmails, nextAutoEmail)}
+                    ${renderStepCellHtml(p, 3, availableSenderEmails, nextAutoEmail)}
+                    ${renderStepCellHtml(p, 4, availableSenderEmails, nextAutoEmail)}
 
                     <!-- Row Quick Actions -->
                     <td class="py-3.5 px-4 align-top text-right whitespace-nowrap border-l border-[var(--border-subtle)]/40 space-y-1.5">
@@ -323,6 +340,7 @@ export function renderEmailAutomationHtml({
     mailerState,
     ownerEmail,
     defaultFilter: 'all',
+    nextAutoEmail,
   });
 
   return renderSaasShell({

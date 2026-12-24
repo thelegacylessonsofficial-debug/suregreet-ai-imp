@@ -40,6 +40,64 @@ export function formatShortSenderHandle(sentFrom) {
   return `${email.split('@')[0]}@`;
 }
 
+export function getAvailableSenderEmails(mailerState = {}) {
+  const candidates = [
+    ...(Array.isArray(mailerState.sendingEmails) ? mailerState.sendingEmails : []),
+    ...(Array.isArray(mailerState.activeInboxes) ? mailerState.activeInboxes : []),
+  ];
+  const seen = new Set();
+  for (const item of candidates) {
+    const email = extractShortMailboxEmail(item);
+    if (email) seen.add(email);
+  }
+  return [...seen];
+}
+
+export function getPredictedStepSender(p = {}, stepNum = 1, defaultNextEmail = '') {
+  const num = Number(stepNum) || 1;
+  if (num > 1 && p?.stages) {
+    for (let s = num - 1; s >= 1; s--) {
+      const prior = p.stages[String(s)];
+      const priorEmail = extractShortMailboxEmail(prior?.sentFrom || prior?.senderEmail);
+      if (priorEmail) return priorEmail;
+    }
+  }
+  return extractShortMailboxEmail(defaultNextEmail);
+}
+
+export function renderStepSenderSelectHtml(
+  prospectId,
+  stepNum,
+  selectedEmail = '',
+  availableEmails = [],
+  predictedEmail = ''
+) {
+  const normalizedSelected = extractShortMailboxEmail(selectedEmail);
+  const normalizedPredicted = extractShortMailboxEmail(predictedEmail);
+  const emails = [...availableEmails];
+  if (normalizedSelected && !emails.includes(normalizedSelected)) {
+    emails.push(normalizedSelected);
+  }
+  const autoLabel = normalizedPredicted
+    ? `Auto (50/50 -> ${normalizedPredicted.split('@')[0]}@)`
+    : 'From: Auto (50/50)';
+  const opts = [
+    `<option value="" ${!normalizedSelected ? 'selected' : ''}>${escapeHtml(autoLabel)}</option>`,
+    ...emails.map(
+      (email) =>
+        `<option value="${escapeHtml(email)}" ${normalizedSelected === email ? 'selected' : ''}>From: ${escapeHtml(email.split('@')[0])}@</option>`
+    ),
+  ].join('');
+
+  const previewLine = normalizedSelected
+    ? `<div class="text-[9px] font-mono text-emerald-400 font-semibold truncate max-w-[185px]" title="Pinned: ${escapeHtml(normalizedSelected)}">Pinned: ${escapeHtml(normalizedSelected)}</div>`
+    : normalizedPredicted
+    ? `<div class="text-[9px] font-mono text-[var(--text-muted)] truncate max-w-[185px]" title="Will send via: ${escapeHtml(normalizedPredicted)}">Will send via: ${escapeHtml(normalizedPredicted)}</div>`
+    : '';
+
+  return `<select onchange="quickSetStepSender('${escapeHtml(prospectId)}', ${Number(stepNum)}, this.value)" aria-label="Select sending email for Step ${Number(stepNum)}" class="w-full max-w-[185px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-1.5 py-1 text-[10px] font-mono text-[var(--text-primary)] focus:outline-none focus:border-cyan-500 cursor-pointer">${opts}</select>${previewLine}`;
+}
+
 export function formatSenderMailboxBadgeHtml(sentFrom) {
   const email = extractShortMailboxEmail(sentFrom);
   if (!email) return '';
@@ -175,7 +233,11 @@ export function renderEmailWorkspaceModalsAndScripts({
   mailerState = {},
   ownerEmail = 'architd062@gmail.com',
   defaultFilter = 'trades',
+  nextAutoEmail = '',
 }) {
+  const availableSenderEmails = getAvailableSenderEmails(mailerState);
+  const availableSendersJson = JSON.stringify(availableSenderEmails).replace(/</g, '\\u003c');
+  const nextAutoJson = JSON.stringify(extractShortMailboxEmail(nextAutoEmail)).replace(/</g, '\\u003c');
   return `
     <!-- Per-Prospect 4-Stage Email Workspace Modal -->
     <div id="emailWorkspaceModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-sm">
@@ -229,11 +291,7 @@ export function renderEmailWorkspaceModalsAndScripts({
               <input id="wsEmailInput" type="email" placeholder="owner@company.com" class="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-emerald-500" />
             </div>
 
-            <div class="flex items-center justify-between gap-2 pt-0.5">
-              <label class="inline-flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)] cursor-pointer">
-                <input id="wsApplyGreetingChk" type="checkbox" checked class="rounded border-[var(--border-subtle)]" />
-                <span>Update "Hey [Name]," in unsent stages</span>
-              </label>
+            <div class="flex items-center justify-end pt-0.5">
               <button type="button" id="btnSaveContact" onclick="saveCornerContact()" class="px-3 py-1.5 rounded-lg bg-[var(--accent-emerald)] hover:opacity-90 text-black font-bold text-[11px] transition cursor-pointer shrink-0">
                 Save Contact
               </button>
@@ -255,7 +313,13 @@ export function renderEmailWorkspaceModalsAndScripts({
                 <span id="wsActiveStageTitle" class="text-sm font-bold text-[var(--text-primary)]">Stage 1 · Initial Outreach</span>
                 <span id="wsActiveStageBadge" class="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono border">Pending</span>
               </div>
-              <div class="flex items-center gap-3">
+              <div class="flex items-center gap-3 flex-wrap">
+                <label id="wsStageSenderWrap" class="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                  <span>Send From:</span>
+                  <select id="wsStageSenderSelect" onchange="updateWorkspaceSenderHint()" class="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-cyan-500 cursor-pointer">
+                    <option value="">Auto (50/50 Balanced)</option>
+                  </select>
+                </label>
                 <label id="wsStageDelayWrap" class="hidden inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
                   <span>Wait (Biz Days):</span>
                   <input id="wsStageDelayInput" type="number" min="0" max="30" value="2" class="w-14 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-cyan-500" />
@@ -263,6 +327,7 @@ export function renderEmailWorkspaceModalsAndScripts({
                 <span id="wsStageWordCount" class="text-[11px] font-mono text-[var(--text-muted)]">0 words</span>
               </div>
             </div>
+            <div id="wsStageSenderHint" class="text-[10px] font-mono text-[var(--text-muted)]"></div>
 
             <div>
               <label class="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Stage Context / Brief Note (Editable)</label>
@@ -410,6 +475,8 @@ export function renderEmailWorkspaceModalsAndScripts({
 
     <script>
       const prospects = ${clientProspectsJson};
+      const AVAILABLE_SENDER_EMAILS = ${availableSendersJson};
+      const NEXT_AUTO_SENDER_EMAIL = ${nextAutoJson};
       let activeProspectId = null;
       let activeStageNum = 1;
       let currentStatusFilter = 'all';
@@ -430,15 +497,20 @@ export function renderEmailWorkspaceModalsAndScripts({
 
       function isClientSendableEmail(email) {
         const cleaned = String(email || '').trim().toLowerCase();
-        if (!cleaned || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(cleaned)) return false;
-        if (/^(noemail|no-email|pending[-_.]|unknown|example|johndoe|janedoe|test|your|name|sample|demo|nobody)@/i.test(cleaned)) return false;
-        if (/(no-website\\.invalid|example\\.com|email\\.com)$/i.test(cleaned)) return false;
+        if (!cleaned || /(?:%%|\\{\\{|\\}\\}|\\bsitename\\b)/.test(cleaned)) return false;
+        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(cleaned)) return false;
+        const [local = '', domain = ''] = cleaned.split('@');
+        if (/^email(?:info|sales|contact|admin|service|support|office|hello)/i.test(local)) return false;
+        if (/^(noemail|no-email|unknown|example|johndoe|janedoe|jdoe|test|your|yourname|name|sample|demo|nobody|noreply|no-reply)$/i.test(local) || /^pending[-_.]/i.test(local)) return false;
+        if (/(no-website\\.invalid|example\\.(?:com|org|net)|email\\.com|clickwisedesign\\.com)$/i.test(domain)) return false;
+        const tld = domain.split('.').pop() || '';
+        if (/^(?:com|net|org|io|co|biz|info|us|gov|edu)[a-z]{2,}$/i.test(tld)) return false;
         return true;
       }
 
       function isClientPlaceholderOwner(name) {
         const s = String(name || '').trim();
-        return !s || /^(owner|founder|director|johndoe|janedoe|unknown)/i.test(s) || s.includes('Operations Lead');
+        return !s || /^(owner|founder|director|johndoe|janedoe|jdoe|unknown)/i.test(s) || s.includes('Operations Lead') || /^(?:columbus\\s+heating|katy\\s+residents)/i.test(s);
       }
 
       function getStagePillCls(status, isActiveTab) {
@@ -489,6 +561,36 @@ export function renderEmailWorkspaceModalsAndScripts({
         const email = extractClientMailboxEmail(sentFrom);
         if (!email) return '';
         return email.split('@')[0] + '@';
+      }
+
+      function getClientPredictedStepSender(p, stepNum) {
+        const num = Number(stepNum) || 1;
+        if (num > 1 && p && p.stages) {
+          for (let s = num - 1; s >= 1; s--) {
+            const pr = p.stages[String(s)];
+            const prEmail = extractClientMailboxEmail((pr && (pr.sentFrom || pr.senderEmail)) || '');
+            if (prEmail) return prEmail;
+          }
+        }
+        return extractClientMailboxEmail(NEXT_AUTO_SENDER_EMAIL || AVAILABLE_SENDER_EMAILS[0] || '');
+      }
+
+      function renderClientSenderSelectHtml(prospectId, stepNum, selectedEmail = '', predictedEmail = '') {
+        const cleanSel = extractClientMailboxEmail(selectedEmail);
+        const cleanPred = extractClientMailboxEmail(predictedEmail);
+        const list = [...AVAILABLE_SENDER_EMAILS];
+        if (cleanSel && !list.includes(cleanSel)) list.push(cleanSel);
+        const autoLabel = cleanPred ? ('Auto (50/50 -> ' + cleanPred.split('@')[0] + '@)') : 'From: Auto (50/50)';
+        let opts = '<option value=""' + (!cleanSel ? ' selected' : '') + '>' + escClient(autoLabel) + '</option>';
+        list.forEach((em) => {
+          opts += '<option value="' + escClient(em) + '"' + (cleanSel === em ? ' selected' : '') + '>From: ' + escClient(em.split('@')[0]) + '@</option>';
+        });
+        const previewLine = cleanSel
+          ? '<div class="text-[9px] font-mono text-emerald-400 font-semibold truncate max-w-[185px]">Pinned: ' + escClient(cleanSel) + '</div>'
+          : cleanPred
+          ? '<div class="text-[9px] font-mono text-[var(--text-muted)] truncate max-w-[185px]">Will send via: ' + escClient(cleanPred) + '</div>'
+          : '';
+        return '<select onchange="quickSetStepSender(\\'' + escClient(prospectId) + '\\', ' + Number(stepNum) + ', this.value)" aria-label="Select sending email for Step ' + Number(stepNum) + '" class="w-full max-w-[185px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-1.5 py-1 text-[10px] font-mono text-[var(--text-primary)] focus:outline-none focus:border-cyan-500 cursor-pointer">' + opts + '</select>' + previewLine;
       }
 
       function formatClientMailboxBadgeHtml(sentFrom) {
@@ -562,7 +664,7 @@ export function renderEmailWorkspaceModalsAndScripts({
         if (emailBadge) {
           const valid = isClientSendableEmail(p.email);
           emailBadge.className = valid ? 'text-[10px] font-mono text-emerald-400 font-bold' : 'text-[10px] font-mono text-amber-400 font-bold';
-          emailBadge.innerText = valid ? 'Valid Email' : 'Needs Real Email';
+          emailBadge.innerText = valid ? 'Valid Email' : (p.email ? 'Needs Real Email' : 'Missing Email');
         }
 
         const tabsEl = document.getElementById('wsStageTabs');
@@ -612,6 +714,24 @@ export function renderEmailWorkspaceModalsAndScripts({
         }
 
         const isSent = st.status === 'sent';
+        const senderSelect = document.getElementById('wsStageSenderSelect');
+        if (senderSelect) {
+          const currentPref = extractClientMailboxEmail(st.senderEmail || '');
+          const optionsList = [...AVAILABLE_SENDER_EMAILS];
+          if (currentPref && !optionsList.includes(currentPref)) optionsList.push(currentPref);
+          senderSelect.innerHTML =
+            '<option value="">Auto (50/50 Balanced · Pin Thread)</option>' +
+            optionsList
+              .map(
+                (em) =>
+                  '<option value="' + escClient(em) + '">' + escClient(em) + '</option>'
+              )
+              .join('');
+          senderSelect.value = currentPref;
+          senderSelect.disabled = isSent || st.status === 'skipped';
+        }
+        updateWorkspaceSenderHint();
+
         ctxInput.disabled = isSent;
         subInput.disabled = isSent;
         bodyInput.disabled = isSent;
@@ -632,6 +752,46 @@ export function renderEmailWorkspaceModalsAndScripts({
         });
 
         updateStageWordCount();
+      }
+
+      function updateWorkspaceSenderHint() {
+        const hintEl = document.getElementById('wsStageSenderHint');
+        const senderSelect = document.getElementById('wsStageSenderSelect');
+        const p = findProspect(activeProspectId);
+        if (!hintEl || !senderSelect || !p) return;
+        const st = p.stages && p.stages[String(activeStageNum)];
+        if (!st) return;
+
+        if (st.status === 'sent') {
+          const sentEmail = extractClientMailboxEmail(st.sentFrom);
+          hintEl.className = 'text-[10px] font-mono text-blue-300';
+          hintEl.innerText = sentEmail ? ('Dispatched from: ' + sentEmail) : '';
+          return;
+        }
+
+        let priorEmail = '';
+        if (activeStageNum > 1 && p.stages) {
+          for (let s = activeStageNum - 1; s >= 1; s--) {
+            if (p.stages[String(s)]?.status === 'sent' && p.stages[String(s)]?.sentFrom) {
+              priorEmail = extractClientMailboxEmail(p.stages[String(s)].sentFrom);
+              break;
+            }
+          }
+        }
+
+        const selected = (senderSelect.value || '').trim().toLowerCase();
+        if (!selected) {
+          hintEl.className = 'text-[10px] font-mono text-[var(--text-muted)]';
+          hintEl.innerText = priorEmail
+            ? ('Auto will match Step 1 mailbox (' + priorEmail + ') to keep the email thread intact.')
+            : 'Auto picks whichever mailbox has fewer sends today (50/50 balanced).';
+        } else if (priorEmail && selected !== priorEmail) {
+          hintEl.className = 'text-[10px] font-mono text-amber-400 font-semibold';
+          hintEl.innerText = 'Note: Step 1 was sent via ' + priorEmail + '. Sending this step from ' + selected + ' starts a separate thread.';
+        } else {
+          hintEl.className = 'text-[10px] font-mono text-emerald-400';
+          hintEl.innerText = 'Manually set to send from: ' + selected;
+        }
       }
 
       function selectWorkspaceStage(num) {
@@ -656,7 +816,7 @@ export function renderEmailWorkspaceModalsAndScripts({
         if (contactCell) {
           contactCell.innerHTML = '<div class="space-y-1">' +
             '<div class="font-semibold text-xs ' + (!placeholderOwner ? 'text-[var(--text-primary)]' : 'text-amber-400') + '">' + escClient(p.doctor_name || 'Add Owner Name') + '</div>' +
-            '<div class="font-mono text-[11px] ' + (valid ? 'text-[var(--accent-cyan)]' : 'text-amber-400') + ' truncate max-w-[190px]">' + escClient(valid ? p.email : ((p.email || 'Missing') + ' (Replace)')) + '</div>' +
+            '<div class="font-mono text-[11px] ' + (valid ? 'text-[var(--accent-cyan)]' : 'text-amber-400') + ' truncate max-w-[190px]">' + escClient(valid ? p.email : (p.email ? (p.email + ' (Replace)') : 'Missing Email')) + '</div>' +
           '</div>';
         }
         const stagesCell = document.getElementById('stages-cell-' + p.id);
@@ -685,8 +845,8 @@ export function renderEmailWorkspaceModalsAndScripts({
         const autoEmail = document.getElementById('auto-email-' + p.id);
         if (autoEmail) {
           autoEmail.innerHTML = '<button type="button" onclick="openEmailWorkspace(\\'' + escClient(p.id) + '\\', 1, \\'wsEmailInput\\')" class="text-left group cursor-pointer">' +
-            '<div class="font-mono text-[11px] ' + (valid ? 'text-[var(--accent-cyan)]' : 'text-amber-400') + ' truncate max-w-[190px] group-hover:underline">' + escClient(p.email || 'Add Email') + '</div>' +
-            '<div class="text-[10px] ' + (valid ? 'text-emerald-400' : 'text-amber-400') + ' font-mono">' + (valid ? 'Ready' : 'Needs Real Email') + '</div>' +
+            '<div class="font-mono text-[11px] ' + (valid ? 'text-[var(--accent-cyan)]' : 'text-amber-400') + ' truncate max-w-[190px] group-hover:underline">' + escClient(p.email || 'Missing Email') + '</div>' +
+            '<div class="text-[10px] ' + (valid ? 'text-emerald-400' : 'text-amber-400') + ' font-mono">' + (valid ? 'Ready' : (p.email ? 'Needs Real Email' : 'Missing Email')) + '</div>' +
           '</button>';
         }
 
@@ -705,7 +865,12 @@ export function renderEmailWorkspaceModalsAndScripts({
               : '<button type="button" onclick="quickVerifyStep(\\'' + escClient(p.id) + '\\', ' + num + ', \\'approve\\')" class="text-[10px] font-bold text-[var(--accent-emerald)] hover:underline cursor-pointer">Verify ✓</button>';
 
             const timelineText = getClientStepTimelineText(p, num);
-            const senderBadgeHtml = isSent ? formatClientMailboxBadgeHtml(st.sentFrom) : '';
+            const predictedEmail = getClientPredictedStepSender(p, num);
+            const senderControlHtml = isSent
+              ? formatClientMailboxBadgeHtml(st.sentFrom)
+              : st.status !== 'skipped'
+              ? renderClientSenderSelectHtml(p.id, num, st.senderEmail || '', predictedEmail)
+              : '';
             cell.innerHTML = '<div class="space-y-1.5 min-w-[165px]">' +
               '<div class="flex items-center justify-between gap-1.5">' +
                 '<span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono border ' + cls + '">' + (isApproved ? '✓ Verified' : statusDisplayLabel(st.status)) + '</span>' +
@@ -716,7 +881,7 @@ export function renderEmailWorkspaceModalsAndScripts({
               '</div>' +
               '<p class="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[185px]" title="' + escClient(st.subject) + '">' + escClient(st.subject || '') + '</p>' +
               '<p class="text-[10px] font-mono ' + (isSent ? 'text-blue-300' : 'text-[var(--text-secondary)]') + ' truncate max-w-[185px]" title="' + escClient(timelineText) + '">' + escClient(timelineText) + '</p>' +
-              senderBadgeHtml +
+              senderControlHtml +
             '</div>';
           });
         }
@@ -727,6 +892,43 @@ export function renderEmailWorkspaceModalsAndScripts({
           rowEl.setAttribute('data-needsapproval', vals.some((s) => s.status === 'draft') ? 'true' : 'false');
           rowEl.setAttribute('data-allverified', vals.every((s) => s.status === 'approved' || s.status === 'sent' || s.status === 'skipped') ? 'true' : 'false');
           rowEl.setAttribute('data-emailready', valid ? 'true' : 'false');
+        }
+      }
+
+      async function quickSetStepSender(prospectId, stepNum, senderEmail = '') {
+        const p = findProspect(prospectId);
+        if (!p || !p.stages) return;
+        const st = p.stages[String(stepNum)];
+        if (!st || st.status === 'sent') return;
+        try {
+          const res = await fetch(getAuthUrl('/outreach/prospect/' + p.id + '/stage'), {
+            method: 'POST',
+            credentials: 'include',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({
+              stepNumber: Number(stepNum),
+              subject: st.subject,
+              body: st.body,
+              context: st.context,
+              senderEmail: String(senderEmail || '').trim().toLowerCase(),
+              action: 'save',
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            showToast('Mailbox Update Failed', data.error || 'Could not update mailbox', 'error');
+            refreshRowSummary(p);
+            return;
+          }
+          p.stages = data.stages;
+          refreshRowSummary(p);
+          if (activeProspectId === p.id && !document.getElementById('emailWorkspaceModal')?.classList.contains('hidden')) {
+            renderWorkspaceModal();
+          }
+          const chosen = senderEmail ? senderEmail : 'Auto (50/50 Balanced)';
+          showToast('Sender Updated', 'Step ' + stepNum + ' -> ' + chosen, 'success');
+        } catch (e) {
+          showToast('Error', e.message, 'error');
         }
       }
 
@@ -745,6 +947,7 @@ export function renderEmailWorkspaceModalsAndScripts({
               subject: st.subject,
               body: st.body,
               context: st.context,
+              senderEmail: st.senderEmail || '',
               action,
             }),
           });
@@ -758,7 +961,15 @@ export function renderEmailWorkspaceModalsAndScripts({
           if (activeProspectId === p.id && !document.getElementById('emailWorkspaceModal')?.classList.contains('hidden')) {
             renderWorkspaceModal();
           }
-          showToast(action === 'approve' ? (data.autoArmedCount > 0 ? 'Steps 1-4 Automated!' : 'Step Verified') : 'Moved to Pending', (p.clinic_name || 'Prospect') + (data.autoArmedCount > 0 ? ' • Full 4-Step Sequence Armed' : ' • Step ' + stepNum), 'success');
+          showToast(
+            action === 'approve'
+              ? data.autoArmedCount > 0
+                ? 'Steps 1-4 Automated!'
+                : 'Step Verified'
+              : 'Moved to Pending',
+            (p.clinic_name || 'Prospect') + (data.autoArmedCount > 0 ? ' • Full 4-Step Sequence Armed' : ' • Step ' + stepNum),
+            'success'
+          );
         } catch (e) {
           showToast('Error', e.message, 'error');
         }
@@ -792,13 +1003,12 @@ export function renderEmailWorkspaceModalsAndScripts({
           const clinicName = document.getElementById('wsBusinessInput').value.trim();
           const doctorName = document.getElementById('wsOwnerInput').value.trim();
           const email = document.getElementById('wsEmailInput').value.trim();
-          const applyGreeting = Boolean(document.getElementById('wsApplyGreetingChk')?.checked);
 
           const res = await fetch(getAuthUrl('/outreach/prospect/' + p.id + '/contact'), {
             method: 'POST',
             credentials: 'include',
             headers: getAuthHeaders(),
-            body: JSON.stringify({ clinicName, doctorName, email, applyGreeting }),
+            body: JSON.stringify({ clinicName, doctorName, email }),
           });
           const data = await res.json();
           if (!res.ok || !data.success) {
@@ -827,12 +1037,14 @@ export function renderEmailWorkspaceModalsAndScripts({
         const context = document.getElementById('wsStageContextInput').value.trim();
         const delayEl = document.getElementById('wsStageDelayInput');
         const delayDays = activeStageNum > 1 && delayEl ? Number(delayEl.value) : 0;
+        const senderEl = document.getElementById('wsStageSenderSelect');
+        const senderEmail = senderEl ? String(senderEl.value || '').trim().toLowerCase() : '';
 
         const res = await fetch(getAuthUrl('/outreach/prospect/' + p.id + '/stage'), {
           method: 'POST',
           credentials: 'include',
           headers: getAuthHeaders(),
-          body: JSON.stringify({ stepNumber: activeStageNum, subject, body, context, delayDays, action }),
+          body: JSON.stringify({ stepNumber: activeStageNum, subject, body, context, delayDays, senderEmail, action }),
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
@@ -907,11 +1119,16 @@ export function renderEmailWorkspaceModalsAndScripts({
           const approved = await saveActiveStage('approve');
           if (!approved) return;
 
+          const selectedSender = (document.getElementById('wsStageSenderSelect')?.value || '').trim().toLowerCase();
           const sendRes = await fetch(getAuthUrl('/outreach/send-step'), {
             method: 'POST',
             credentials: 'include',
             headers: getAuthHeaders(),
-            body: JSON.stringify({ prospectId: p.id, stepNumber: activeStageNum }),
+            body: JSON.stringify({
+              prospectId: p.id,
+              stepNumber: activeStageNum,
+              ...(selectedSender ? { senderEmail: selectedSender } : {}),
+            }),
           });
           const sendData = await sendRes.json();
           if (sendRes.ok && (sendData.success || sendData.status === 'success')) {
@@ -1016,6 +1233,44 @@ export function renderEmailWorkspaceModalsAndScripts({
         if (res.ok) {
           document.querySelector('.prospect-row[data-id="' + id + '"]')?.remove();
           showToast('Removed', 'Prospect deleted.', 'success');
+        }
+      }
+
+      async function balanceAll5050() {
+        const btn = document.getElementById('btnBalance5050');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch(getAuthUrl('/outreach/balance-50-50'), {
+            method: 'POST',
+            credentials: 'include',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({}),
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            (data.allocations || []).forEach((alloc) => {
+              const p = findProspect(alloc.id);
+              if (!p || !p.stages) return;
+              [1, 2, 3, 4].forEach((n) => {
+                const st = p.stages[String(n)];
+                if (st && st.status !== 'sent' && st.status !== 'skipped') {
+                  st.senderEmail = alloc.senderEmail;
+                }
+              });
+              refreshRowSummary(p);
+            });
+            if ((data.totalEligible || 0) === 0) {
+              showToast('No Verified Leads Ready', 'Verify Step 1 on ready leads first, then click Balance 50/50 (Auto 50/50 already balances live sends).', 'info');
+            } else {
+              showToast('50/50 Balanced!', 'Assigned ' + data.totalEligible + ' ready leads evenly across your mailboxes.', 'success');
+            }
+          } else {
+            showToast('Balance Failed', data.error || 'Could not assign 50/50 split', 'error');
+          }
+        } catch (e) {
+          showToast('Error', e.message, 'error');
+        } finally {
+          if (btn) btn.disabled = false;
         }
       }
 

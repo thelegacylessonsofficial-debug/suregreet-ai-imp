@@ -4,6 +4,14 @@ import { runDigitalAudit } from './auditorService.js';
 import { addProspect, getProspectById, updateProspect, getProspectDedupeIndex, preserveEmailStages } from './outreachService.js';
 import { scrapeClinicWebsite, normalizeUrl } from './scraperService.js';
 import { qualifyLead, getQualificationBadge, DEFAULT_QUALIFY_THRESHOLD, getCityClimateProfile, isAffiliateShellDomain, isEnterpriseOrPeChain } from './qualifierService.js';
+import {
+  getTradeDefaultService,
+  isBlockedAgencyOrTemplateLead,
+  isPlaceholderOwnerName,
+  isSendableEmail,
+  normalizeBusinessName,
+  normalizeTradeNiche,
+} from './stageSequenceService.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -428,6 +436,7 @@ async function fetchExpertiseDirectory({ stateCode, citySlug, cityLabel, niche, 
           const norm = normalizeUrl(item.url);
           const title = decodeHtmlEntities(item.name || '');
           if (!norm || DIRECTORY_OR_SPAM_DOMAINS.test(norm)) continue;
+          if (isBlockedAgencyOrTemplateLead({ clinicName: title, url: norm }).blocked) continue;
           if (isAffiliateShellDomain(norm, title).isAffiliate || isEnterpriseOrPeChain(norm, title).matched) continue;
           if (out.some((x) => x.url === norm)) continue;
 
@@ -466,6 +475,7 @@ export async function searchLocalBusinesses({ query, city = 'Carmel, IN', niche 
     const norm = normalizeUrl(item.url);
     if (!norm || rawResults.some((r) => r.url === norm)) return;
     if (DIRECTORY_OR_SPAM_DOMAINS.test(norm)) return;
+    if (isBlockedAgencyOrTemplateLead({ clinicName: item.title, url: norm }).blocked) return;
     if (isAffiliateShellDomain(norm, item.title || '').isAffiliate || isEnterpriseOrPeChain(norm, item.title || '').matched) return;
     rawResults.push({ ...item, url: norm });
   };
@@ -588,17 +598,11 @@ export async function huntAndEnrichLead({
     scraped = null;
   }
 
+  const normalizedNiche = niche === 'medspa' ? 'medspa' : normalizeTradeNiche(niche);
   if (!scraped || !scraped.success) {
-    let fallbackName = businessNameOverride;
-    if (!fallbackName) {
-      try {
-        fallbackName = new URL(url).hostname.replace(/^www\./, '').split('.')[0].replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-      } catch (e) {
-        fallbackName = 'Local Service Center';
-      }
-    }
+    let fallbackName = normalizeBusinessName(businessNameOverride || '', url) || 'Local Service Center';
     fallbackName = fallbackName.split(/[-|•–]/)[0].trim();
-    const isTrade = niche !== 'medspa';
+    const isTrade = normalizedNiche !== 'medspa';
 
     scraped = {
       success: true,
@@ -610,7 +614,7 @@ export async function huntAndEnrichLead({
       allEmails: [],
       phone: phoneOverride || null,
       city: city || 'US',
-      treatment: treatmentOverride || (isTrade ? 'Emergency AC & Heating Repair' : 'Morpheus8'),
+      treatment: treatmentOverride || (isTrade ? getTradeDefaultService(normalizedNiche) : 'Morpheus8'),
       allTreatments: [],
       adSignals: { hasPaidAds: false, metaPixel: false, googleAds: false, tikTokPixel: false },
       multiLocation: detectFallbackChain(url, fallbackName),
@@ -622,40 +626,41 @@ export async function huntAndEnrichLead({
     };
   }
 
+  scraped.clinicName = normalizeBusinessName(scraped.clinicName || businessNameOverride || '', scraped.url || url);
+  const resolvedCity = city && !city.toLowerCase().includes('undefined') ? city : scraped.city;
   const effectivePhone = scraped.phone || phoneOverride || null;
   const effectiveVisibleText = [scraped.visibleText || '', descriptionOverride || ''].filter(Boolean).join('\n');
 
   let decisionMaker = doctorOverride || scraped.doctorName;
-  const isTradeSite = niche !== 'medspa';
-  if (!decisionMaker || decisionMaker === 'Doctor' || (isTradeSite && (decisionMaker.includes('Medical Director') || decisionMaker.includes('Doctor')))) {
+  const isTradeSite = normalizedNiche !== 'medspa';
+  if (
+    !decisionMaker ||
+    decisionMaker === 'Doctor' ||
+    (isTradeSite && (decisionMaker.includes('Medical Director') || decisionMaker.includes('Doctor'))) ||
+    (isTradeSite && isPlaceholderOwnerName(decisionMaker, scraped.clinicName, resolvedCity))
+  ) {
     decisionMaker = isTradeSite ? `Owner / Operations Lead at ${scraped.clinicName || 'Company'}` : `Medical Director at ${scraped.clinicName || 'Clinic'}`;
   }
 
   const audit = await runDigitalAudit({
     url,
-    niche,
+    niche: normalizedNiche,
     businessName: scraped.clinicName,
     doctorName: decisionMaker,
     htmlContent: effectiveVisibleText || null,
   });
 
-  const resolvedCity = city && !city.toLowerCase().includes('undefined') ? city : scraped.city;
   const climate = getCityClimateProfile(resolvedCity);
 
   let primaryTreatment = treatmentOverride || audit.primaryService || scraped.treatment;
   if (isTradeSite && (!primaryTreatment || /morpheus8|botox|juvederm/i.test(primaryTreatment))) {
-    primaryTreatment =
-      niche === 'plumbing' ? 'Emergency Plumbing & Water Heater Repair'
-        : niche === 'roofing' ? 'Emergency Roof Repair & Replacement'
-        : niche === 'electrical' ? '24/7 Emergency Electrical Service'
-        : niche === 'water_damage' ? 'Emergency Water Damage Restoration'
-        : 'Emergency AC & Heating Repair';
+    primaryTreatment = getTradeDefaultService(normalizedNiche);
   }
-  if (isTradeSite && climate.belt === 'hot_belt' && /\b(furnace|boiler)\b/i.test(primaryTreatment)) {
+  if (isTradeSite && normalizedNiche === 'hvac' && climate.belt === 'hot_belt' && /\b(furnace|boiler)\b/i.test(primaryTreatment)) {
     primaryTreatment = 'Emergency AC Repair';
   }
 
-  const finalEmail = scraped.email || null;
+  const finalEmail = scraped.email && isSendableEmail(scraped.email) ? scraped.email : null;
 
   const qualification = qualifyLead(
     {
@@ -726,9 +731,28 @@ export async function huntAndEnrichLead({
 
 export async function commitLeadToSupabase(enrichedLead, existingProspectsMap) {
   const qual = enrichedLead?.qualification;
+  const agencyCheck = isBlockedAgencyOrTemplateLead({
+    clinicName: enrichedLead?.clinicName,
+    url: enrichedLead?.url,
+    email: enrichedLead?.email,
+    visibleText: enrichedLead?.visibleText,
+  });
+  if (agencyCheck.blocked) {
+    return {
+      success: false,
+      disqualified: true,
+      blockedAgency: true,
+      score: 0,
+      grade: 'F',
+      message: agencyCheck.reason,
+      lead: enrichedLead,
+    };
+  }
+
   const rawEmail = String(enrichedLead?.email || '').trim().toLowerCase();
   const cleanEmailMatch = rawEmail.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/);
-  const normalizedEmail = cleanEmailMatch ? cleanEmailMatch[0] : '';
+  const candidateEmail = cleanEmailMatch ? cleanEmailMatch[0] : '';
+  const normalizedEmail = candidateEmail && isSendableEmail(candidateEmail) ? candidateEmail : '';
 
   let existing = null;
   if (existingProspectsMap) {
@@ -802,9 +826,10 @@ export async function commitLeadToSupabase(enrichedLead, existingProspectsMap) {
   const revTag = qual.reviewCount ? `${qual.reviewCount} revs${qual.googleRating ? ` (${qual.googleRating}*)` : ''}` : 'Revs:N/A';
   const notes = `Hunter: ${chainTag} | ${revTag} | Ads: ${qual.breakdown?.adSpend?.pass ? 'ACTIVE' : 'Organic'} | Phone: ${enrichedLead.phone || 'N/A'} | Qual:${qual.score}/100(${qual.grade})`;
 
+  const cleanBusinessName = normalizeBusinessName(enrichedLead.clinicName || '', enrichedLead.url || '') || enrichedLead.clinicName;
   const addResult = await addProspect({
     doctorName: enrichedLead.doctorName,
-    clinicName: enrichedLead.clinicName,
+    clinicName: cleanBusinessName,
     email: normalizedEmail,
     city: enrichedLead.city,
     treatment: enrichedLead.treatment,

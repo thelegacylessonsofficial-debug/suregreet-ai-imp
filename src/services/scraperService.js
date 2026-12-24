@@ -8,6 +8,14 @@ import {
   hasLiveSchedulerInText,
 } from './qualifierService.js';
 import { getShortBusinessName, formatSalutation } from '../templates/outreachTemplates.js';
+import {
+  getTradeProfile,
+  isBlockedAgencyOrTemplateLead,
+  isPlaceholderOwnerName,
+  isSendableEmail,
+  normalizeBusinessName,
+  normalizeTradeNiche,
+} from './stageSequenceService.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -232,13 +240,9 @@ function sanitizeEmail(email) {
   const clean = email.trim().toLowerCase().replace(/[^\w.@+-]/g, '');
   if (!clean.includes('@') || !clean.includes('.') || clean.length > 80) return null;
   if (ASSET_EXTENSION_RE.test(clean)) return null;
-  const [local, domain] = clean.split('@');
-  if (!local || !domain || domain.length < 4) return null;
-  // Block retina asset filenames such as hero@2x.avif or sprite@3x.png
-  if (/^[1-4]x\./i.test(domain) || /^\d+x\d+$/i.test(local)) return null;
-  const tld = domain.split('.').pop() || '';
-  if (!/^[a-z]{2,12}$/.test(tld)) return null;
+  const [, domain = ''] = clean.split('@');
   if (JUNK_EMAIL_DOMAINS.some((d) => clean === d || domain.includes(d))) return null;
+  if (!isSendableEmail(clean)) return null;
   return clean;
 }
 
@@ -343,8 +347,10 @@ function extractJsonLdSignals($) {
   return result;
 }
 
-function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null) {
-  if (jsonLdFounder) return `${jsonLdFounder} (Founder)`;
+function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null, businessName = '', city = '') {
+  if (jsonLdFounder && !isPlaceholderOwnerName(jsonLdFounder, businessName, city)) {
+    return `${jsonLdFounder} (Founder)`;
+  }
 
   if (visibleText) {
     const stopWords = /^(of|the|our|and|company|business|service|services|team|board|group|management|homes|homeowners|rapid|family|operated|operators|operator|owned|owner|founder|today|since|local|customers|clients|warranty|repair|hvac|heating|cooling|air|plumbing|roofing|electric|electrical|mechanical|veteran|staff|technicians|precision|quality|comfort|premier|elite|north|south|east|west|central|manual|guide|day|club|program|financing|special|offer|discount|plan|agreement|care|satisfaction|policy|portal|login|page|reviews|testimonials|estimate|estimates|quote|quotes|dispatch|emergency|system|systems|division|department|office|center|biden|trump)$/i;
@@ -356,7 +362,11 @@ function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null) 
       let m;
       while ((m = reg.exec(visibleText)) !== null) {
         const candidate = m[1].trim();
-        if (!candidate.split(/\s+/).some((w) => stopWords.test(w)) && candidate.length >= 3) {
+        if (
+          !candidate.split(/\s+/).some((w) => stopWords.test(w)) &&
+          candidate.length >= 3 &&
+          !isPlaceholderOwnerName(candidate, businessName, city)
+        ) {
           return `${candidate} (Owner)`;
         }
       }
@@ -372,7 +382,10 @@ function extractTradeOwnerName(visibleText, primaryEmail, jsonLdFounder = null) 
         const nameMatch = visibleText.match(new RegExp(`\\b(${prefix}[a-z]{0,10})\\s+([A-Z][a-z]{2,15})\\b`, 'i'));
         if (nameMatch && /^[A-Z]/.test(nameMatch[2])) {
           const fn = nameMatch[1][0].toUpperCase() + nameMatch[1].slice(1).toLowerCase();
-          return `${fn} ${nameMatch[2]} (Owner)`;
+          const candidate = `${fn} ${nameMatch[2]}`;
+          if (!isPlaceholderOwnerName(candidate, businessName, city)) {
+            return `${candidate} (Owner)`;
+          }
         }
       }
     }
@@ -539,13 +552,9 @@ function parseDomSnapshot(html, activeUrl) {
 }
 
 function isValidBusinessName(raw) {
-  const s = String(raw || '')
-    .replace(/&amp;/gi, '&')
-    .replace(/&#039;|&#8217;|&rsquo;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const s = normalizeBusinessName(raw || '');
   if (s.length < 3 || s.length > 85) return false;
+  if (isBlockedAgencyOrTemplateLead({ clinicName: s }).blocked) return false;
   if (/^(default|home|homepage|welcome|index|untitled|wordpress|website|main|blog|about|contact|menu|search)$/i.test(s)) {
     return false;
   }
@@ -620,19 +629,10 @@ export async function scrapeClinicWebsite(inputUrl, options = {}) {
     if (titleLine) clinicName = pickTitleBrand(titleLine[1]);
   }
   if (!clinicName) {
-    try {
-      const rawHost = new URL(activeUrl).hostname.replace(/^www\./, '').split('.')[0];
-      clinicName = rawHost ? rawHost.charAt(0).toUpperCase() + rawHost.slice(1) : 'Local Service Contractor';
-    } catch (e) {
-      clinicName = 'Local Service Contractor';
-    }
+    clinicName = normalizeBusinessName('', activeUrl) || 'Local Service Contractor';
+  } else {
+    clinicName = normalizeBusinessName(clinicName, activeUrl);
   }
-  clinicName = clinicName
-    .replace(/&amp;/gi, '&')
-    .replace(/&#039;|&#8217;|&rsquo;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/\s+/g, ' ')
-    .trim();
 
   // Ad pixels, scheduling stack & form detection BEFORE freeing homepageHtml
   const rawHomeLower = (homepageHtml || '').toLowerCase();
@@ -708,18 +708,19 @@ export async function scrapeClinicWebsite(inputUrl, options = {}) {
   }
 
   const visibleText = `${visibleHomeText} ${subVisibleText}`.trim().slice(0, MAX_VISIBLE_CHARS);
-  const niche = options.niche || 'hvac';
+  const niche = normalizeTradeNiche(options.niche || 'hvac');
   const isTradeSite =
     niche !== 'medspa' ||
     /hvac|air conditioning|heating|plumbing|furnace|duct|roofing|electrician|electrical|contractor|restoration/i.test(
       visibleText + ' ' + clinicName
     );
+  const tradeProfile = getTradeProfile(isTradeSite ? niche : 'medspa');
 
-  const searchPool = isTradeSite ? TRADE_SERVICES : AESTHETIC_TREATMENTS;
+  const searchPool = isTradeSite ? [...tradeProfile.detectedServices, ...TRADE_SERVICES] : AESTHETIC_TREATMENTS;
   const detectedTreatments = searchPool.filter((s) =>
     new RegExp(`\\b${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(visibleText)
   );
-  let primaryTreatment = detectedTreatments[0] || (isTradeSite ? 'Emergency AC & Heating Repair' : 'Morpheus8');
+  let primaryTreatment = detectedTreatments[0] || (isTradeSite ? tradeProfile.defaultService : 'Morpheus8');
 
   let activeHost = '';
   try {
@@ -727,8 +728,9 @@ export async function scrapeClinicWebsite(inputUrl, options = {}) {
   } catch (e) {}
   const primaryEmail = pickBestEmail(rawEmails, activeHost);
   const primaryPhone = Array.from(rawPhones)[0] || null;
+  const effectiveCityHint = options.city || 'US';
   const doctorName = isTradeSite
-    ? extractTradeOwnerName(visibleText, primaryEmail, jsonLd.founderName) || `Owner / Operations Lead at ${clinicName}`
+    ? extractTradeOwnerName(visibleText, primaryEmail, jsonLd.founderName, clinicName, effectiveCityHint) || `Owner / Operations Lead at ${clinicName}`
     : extractDoctorName(visibleText);
 
   let city = null;

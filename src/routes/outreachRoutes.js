@@ -17,6 +17,7 @@ import {
   updateProspectStage,
   approveAllUnsentStages,
   regenerateStagesForProspect,
+  balanceProspects5050,
   preserveEmailStages,
 } from '../services/outreachService.js';
 import { buildProspectBrief, getProspectStages } from '../services/stageSequenceService.js';
@@ -24,7 +25,13 @@ import { renderPipelineDashboardHtml } from '../views/outreachDashboardView.js';
 import { renderEmailAutomationHtml } from '../views/emailAutomationView.js';
 import { runOutreachQueueWorker } from '../cron/outreachCron.js';
 import { generateHarveyScript, auditHarveyCopy } from '../templates/outreachTemplates.js';
-import { sendEmail, getMailerStatus, verifyMailerConnection } from '../services/mailer.js';
+import {
+  sendEmail,
+  getMailerStatus,
+  verifyMailerConnection,
+  formatQuotedFrom,
+  getSenderDisplayName,
+} from '../services/mailer.js';
 import {
   getSheetsStatus,
   syncAllProspectsToSheet,
@@ -68,6 +75,7 @@ export function createOutreachRouter(overrides = {}) {
     updateProspectStage,
     approveAllUnsentStages,
     regenerateStagesForProspect,
+    balanceProspects5050,
     runOutreachQueueWorker,
     sendEmail,
     getMailerStatus,
@@ -211,15 +219,14 @@ export function createOutreachRouter(overrides = {}) {
     }
   });
 
-  // 1c. Editable Corner Box: Update Business Name, Owner Name, Email (+ Optional Greeting Sync)
+  // 1c. Editable Corner Box: Update Business Name, Owner Name, Email
   router.post('/prospect/:id/contact', async (req, res) => {
-    const { clinicName, doctorName, email, applyGreeting = true } = req.body || {};
+    const { clinicName, doctorName, email } = req.body || {};
     try {
       const result = await deps.updateProspectContact(req.params.id, {
         clinicName,
         doctorName,
         email,
-        applyGreeting,
       });
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
@@ -232,7 +239,7 @@ export function createOutreachRouter(overrides = {}) {
 
   // 1d. Customize, Save Draft, Approve, Unapprove, or Skip Any Individual Stage (1-4)
   router.post('/prospect/:id/stage', async (req, res) => {
-    const { stepNumber, subject, body, context, delayDays, action = 'save' } = req.body || {};
+    const { stepNumber, subject, body, context, delayDays, senderEmail, action = 'save' } = req.body || {};
     if (!stepNumber) {
       return res.status(400).json({ success: false, error: 'Field "stepNumber" (1-4) is required.' });
     }
@@ -242,6 +249,7 @@ export function createOutreachRouter(overrides = {}) {
         body,
         context,
         delayDays,
+        senderEmail,
         action,
       });
       if (!result.success) {
@@ -304,12 +312,20 @@ export function createOutreachRouter(overrides = {}) {
 
   // 2.2 Send Approved Sequence Step to a Prospect (Strict Approval Lock)
   router.post('/send-step', async (req, res) => {
-    const { prospectId, stepNumber } = req.body || {};
+    const { prospectId, stepNumber, senderEmail } = req.body || {};
     if (!prospectId || !stepNumber) {
       return res.status(400).json({ status: 'error', message: 'Fields "prospectId" and "stepNumber" (1-4) are required' });
     }
     try {
-      const result = await deps.sendOutreachStep({ prospectId, stepNumber: Number(stepNumber) });
+      const cleanSenderEmail = senderEmail ? String(senderEmail).trim().toLowerCase() : '';
+      if (cleanSenderEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanSenderEmail)) {
+        return res.status(400).json({ status: 'error', message: `Invalid senderEmail: ${senderEmail}` });
+      }
+      const result = await deps.sendOutreachStep({
+        prospectId,
+        stepNumber: Number(stepNumber),
+        ...(cleanSenderEmail ? { fromOverride: formatQuotedFrom(getSenderDisplayName(), cleanSenderEmail) } : {}),
+      });
       if (result.success) {
         res.json({ status: 'success', message: `Stage ${stepNumber} dispatched successfully`, ...result });
       } else {
@@ -449,14 +465,16 @@ export function createOutreachRouter(overrides = {}) {
   });
 
   router.post('/mailer/test-email', async (req, res) => {
-    const { to, subject, text } = req.body || {};
+    const { to, subject, text, senderEmail } = req.body || {};
+    const cleanSenderEmail = senderEmail ? String(senderEmail).trim().toLowerCase() : '';
     const recipient = (to || config.ownerEmail || 'architd062@gmail.com').trim();
     const msgText =
       text ||
-      `SureGreet AI live email transport check from ${config.ownerEmail}.\n\nActive provider: ${deps.getMailerStatus().provider}\nTimestamp: ${new Date().toISOString()}`;
+      `SureGreet AI live email transport check from ${cleanSenderEmail || config.ownerEmail}.\n\nActive provider: ${deps.getMailerStatus().provider}\nTimestamp: ${new Date().toISOString()}`;
     try {
       const result = await deps.sendEmail({
         to: recipient,
+        ...(cleanSenderEmail ? { from: formatQuotedFrom(getSenderDisplayName(), cleanSenderEmail) } : {}),
         subject: subject || '[SureGreet AI] Live Email Connection Verified',
         text: msgText,
         html: `<div style="font-family: -apple-system, sans-serif; font-size: 14px; line-height: 1.6; color: #111827; max-width: 540px; padding: 16px; border: 1px solid #e5e7eb; border-radius: 12px; background: #ffffff;">
@@ -704,6 +722,18 @@ export function createOutreachRouter(overrides = {}) {
       res.json({ status: 'success', summary });
     } catch (err) {
       res.status(500).json({ status: 'error', message: err.message });
+    }
+  });
+
+  router.post('/balance-50-50', async (req, res) => {
+    try {
+      const result = await deps.balanceProspects5050();
+      if (!result.success) {
+        return res.status(400).json({ success: false, error: result.error });
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
     }
   });
 

@@ -263,8 +263,8 @@ export function renderPipelineDashboardHtml({
                         <div class="font-semibold text-xs ${!p.ownerPlaceholder ? 'text-[var(--text-primary)]' : 'text-amber-400'}">
                           ${escapeHtml(p.doctor_name || 'Add Owner Name')}
                         </div>
-                        <div class="font-mono text-[11px] ${p.emailReady ? 'text-[var(--accent-cyan)]' : 'text-amber-400'} truncate max-w-[190px]" title="${escapeHtml(p.email || 'No email')}">
-                          ${escapeHtml(p.emailReady ? p.email : p.email ? `${p.email} (Replace)` : 'Needs Owner Email')}
+                        <div class="font-mono text-[11px] ${p.emailReady ? 'text-[var(--accent-cyan)]' : 'text-amber-400'} truncate max-w-[190px]" title="${escapeHtml(p.email || 'Missing Email')}">
+                          ${escapeHtml(p.emailReady ? p.email : p.email ? `${p.email} (Replace)` : 'Missing Email')}
                         </div>
                       </div>
                     </td>

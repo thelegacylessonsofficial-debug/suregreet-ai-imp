@@ -10,15 +10,16 @@ import {
 import { sendTelegram } from './telegram.js';
 import {
   STAGE_NUMBERS,
-  applyOwnerGreetingToStages,
   formatDelayTimingLabel,
   generatePersonalizedStages,
   getNextPendingStep,
   getProspectStages,
   isSendableEmail,
+  normalizeBusinessName,
   preserveEmailStages,
   renderStageEmailPayload,
   stripFooterForEditor,
+  validateStageCopy,
   withUpdatedStagesInQualBreakdown,
 } from './stageSequenceService.js';
 
@@ -528,6 +529,7 @@ export function computeInboxSendStats(prospects = [], configuredInboxes = getSen
 
 /**
  * Selects the optimal sending inbox:
+ * - Explicit stage override (`stages[step].senderEmail`): honors user's chosen mailbox directly.
  * - Follow-ups (Steps 2-4): pinned to the same mailbox that sent Step 1 for clean MIME threading.
  * - Initial outreach (Step 1): selects the configured inbox with the lowest todaySent (then totalSent)
  *   to guarantee balanced 50/50 rotation across Render restarts.
@@ -542,6 +544,11 @@ export function selectBalancedFromForStep({
   const configuredEmails = configuredInboxes
     .map((entry) => extractEmailAddress(entry).toLowerCase())
     .filter(Boolean);
+
+  const stagePrefEmail = extractEmailAddress(stages?.[String(step)]?.senderEmail).toLowerCase();
+  if (stagePrefEmail && (configuredEmails.length === 0 || configuredEmails.includes(stagePrefEmail))) {
+    return formatQuotedFrom(brandName, stagePrefEmail);
+  }
 
   if (Number(step) > 1) {
     for (let s = Number(step) - 1; s >= 1; s--) {
@@ -570,6 +577,92 @@ export function selectBalancedFromForStep({
 }
 
 /**
+ * Evenly distributes all unsent pending leads 50/50 across configured sending mailboxes
+ * (pinning all unsent stages 1-4 of each lead to the same mailbox so threads stay intact).
+ */
+export async function balanceProspects5050({
+  getProspectsFn = getProspects,
+  updateProspectFn = updateProspect,
+  configuredInboxes = getSenderInboxes(),
+  onlyApproved = true,
+} = {}) {
+  const emails = configuredInboxes.map((entry) => extractEmailAddress(entry).toLowerCase()).filter(Boolean);
+  if (emails.length === 0) {
+    return { success: false, error: 'No sending mailboxes configured.' };
+  }
+
+  const allProspects = await getProspectsFn({});
+  const stats = computeInboxSendStats(allProspects, configuredInboxes).map((s, idx) => ({
+    email: s.email,
+    todaySent: s.todaySent,
+    totalSent: s.totalSent,
+    orderIndex: idx,
+    assigned: 0,
+  }));
+
+  const updatedProspects = [];
+  const allocations = [];
+  const nowIso = new Date().toISOString();
+
+  for (const p of allProspects) {
+    if (['replied', 'meeting_booked', 'unsubscribed', 'completed'].includes(p.status)) continue;
+    if (Number(p.current_step || 0) > 0) continue;
+    if (!isSendableEmail(p.email)) continue;
+
+    const currentStages = getProspectStages(p);
+    if (onlyApproved && currentStages['1']?.status !== 'approved') continue;
+
+    stats.sort(
+      (a, b) =>
+        (a.todaySent + a.assigned) - (b.todaySent + b.assigned) ||
+        (a.totalSent + a.assigned) - (b.totalSent + b.assigned) ||
+        a.orderIndex - b.orderIndex
+    );
+    const chosen = stats[0];
+    chosen.assigned += 1;
+
+    const nextStages = { ...currentStages };
+    let changed = false;
+    for (const num of STAGE_NUMBERS) {
+      const k = String(num);
+      const st = nextStages[k];
+      if (!st || st.status === 'sent' || st.status === 'skipped') continue;
+      if ((st.senderEmail || '').toLowerCase() !== chosen.email) {
+        nextStages[k] = {
+          ...st,
+          senderEmail: chosen.email,
+          updatedAt: nowIso,
+        };
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      const updated = await updateProspectFn(p.id, {
+        qual_breakdown: withUpdatedStagesInQualBreakdown(p.qual_breakdown, nextStages),
+      });
+      if (updated) {
+        updatedProspects.push(updated);
+      }
+    }
+    allocations.push({ id: p.id, email: p.email, senderEmail: chosen.email });
+  }
+
+  return {
+    success: true,
+    updatedCount: updatedProspects.length,
+    totalEligible: allocations.length,
+    allocations,
+    inboxSummary: stats.map((s) => ({
+      email: s.email,
+      todaySent: s.todaySent,
+      totalSent: s.totalSent,
+      newlyAssigned: s.assigned,
+    })),
+  };
+}
+
+/**
  * Dispatch an outreach email step with RFC 2822 / 5322 MIME threading.
  * Enforces strict human-in-the-loop approval per stage (`stage.status === 'approved'`).
  */
@@ -583,6 +676,7 @@ export async function sendOutreachStep({
   sendTelegramFn = sendTelegram,
   notifyTelegram = true,
   fromOverride = null,
+  configuredInboxes = getSenderInboxes(),
 } = {}) {
   const prospect = prospectOverride || (await getProspectById(prospectId));
   if (!prospect) {
@@ -644,7 +738,6 @@ export async function sendOutreachStep({
     references = initialId === inReplyTo ? initialId : `${initialId} ${inReplyTo}`;
   }
 
-  const configuredInboxes = getSenderInboxes();
   let allProspectsForBalance = null;
   if (!fromOverride && step === 1 && configuredInboxes.length > 1 && typeof getProspectsFn === 'function') {
     try {
@@ -759,7 +852,7 @@ export async function sendOutreachStep({
  */
 export async function updateProspectContact(
   prospectId,
-  { doctorName, clinicName, email, applyGreeting = true } = {},
+  { doctorName, clinicName, email } = {},
   { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
 ) {
   const prospect = await getProspectFn(prospectId);
@@ -769,7 +862,7 @@ export async function updateProspectContact(
 
   const updates = {};
   if (clinicName !== undefined) {
-    updates.clinic_name = String(clinicName || '').trim() || prospect.clinic_name;
+    updates.clinic_name = normalizeBusinessName(String(clinicName || '').trim()) || prospect.clinic_name;
   }
   if (doctorName !== undefined) {
     updates.doctor_name = String(doctorName || '').trim() || null;
@@ -793,17 +886,6 @@ export async function updateProspectContact(
     }
   }
 
-  let nextStages = getProspectStages({ ...prospect, ...updates });
-  if (applyGreeting && (doctorName !== undefined || clinicName !== undefined)) {
-    nextStages = applyOwnerGreetingToStages(
-      nextStages,
-      updates.doctor_name !== undefined ? updates.doctor_name : prospect.doctor_name,
-      updates.clinic_name || prospect.clinic_name,
-      prospect.niche || 'hvac'
-    );
-    updates.qual_breakdown = withUpdatedStagesInQualBreakdown(prospect.qual_breakdown, nextStages);
-  }
-
   const updated = await updateProspectFn(prospect.id, updates);
   if (!updated) {
     return { success: false, statusCode: 500, error: 'Failed to save prospect contact details.' };
@@ -822,7 +904,7 @@ export async function updateProspectContact(
 export async function updateProspectStage(
   prospectId,
   stepNumber,
-  { subject, body, context, delayDays, action = 'save', cascadeFollowUps = true } = {},
+  { subject, body, context, delayDays, senderEmail, action = 'save', cascadeFollowUps = true, strictValidation = false, skipValidation = false } = {},
   { getProspectFn = getProspectById, updateProspectFn = updateProspect } = {}
 ) {
   const step = Number(stepNumber);
@@ -841,12 +923,48 @@ export async function updateProspectStage(
     return { success: false, statusCode: 409, error: `Stage ${step} has already been sent and is locked.` };
   }
 
+  let nextSenderEmail = current.senderEmail || '';
+  if (senderEmail !== undefined) {
+    const cleanedSender = String(senderEmail || '').trim().toLowerCase();
+    if (cleanedSender && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanedSender)) {
+      return { success: false, statusCode: 400, error: `Invalid sending mailbox email: ${senderEmail}` };
+    }
+    nextSenderEmail = cleanedSender;
+  }
+  const senderChanged = nextSenderEmail !== (current.senderEmail || '');
+
   const nextSubject = subject !== undefined ? String(subject).trim() : current.subject;
   const nextBody = body !== undefined ? stripFooterForEditor(String(body)) : current.body;
   const nextContext = context !== undefined ? String(context).trim() : current.context;
 
   if (action !== 'skip' && (!nextSubject || !nextBody)) {
     return { success: false, statusCode: 400, error: 'Both subject and email message body are required.' };
+  }
+
+  let validation = null;
+  if (action !== 'skip') {
+    validation = validateStageCopy({
+      subject: nextSubject,
+      body: nextBody,
+      stageNumber: step,
+      stage1Subject: stages['1']?.subject || '',
+      niche: prospect.niche || 'hvac',
+    });
+    if (!skipValidation) {
+      const blockingErrors = strictValidation
+        ? validation.errors
+        : validation.errors.filter(
+            (msg) => !/^Subject line must be|^Stage \d+ subject must/i.test(msg)
+          );
+      if (blockingErrors.length > 0) {
+        return {
+          success: false,
+          statusCode: 400,
+          validation,
+          error: `Stage ${step} failed Harvey validation: ${blockingErrors.join(' ')}`,
+        };
+      }
+    }
   }
 
   const contentChanged = nextSubject !== current.subject || nextBody !== current.body;
@@ -888,9 +1006,10 @@ export async function updateProspectStage(
       context: nextContext,
       delayDays: nextDelayDays,
       timing: formatDelayTimingLabel(step, nextDelayDays),
+      senderEmail: nextSenderEmail,
       status: nextStatus,
       manualDraftHold,
-      customized: Boolean(current.customized || contentChanged || delayChanged || nextContext !== current.context),
+      customized: Boolean(current.customized || contentChanged || delayChanged || senderChanged || nextContext !== current.context),
       approvedAt,
       updatedAt: nowIso,
     },
@@ -930,6 +1049,7 @@ export async function updateProspectStage(
     stage: nextStages[String(step)],
     stages: nextStages,
     prospect: updated,
+    validation,
   };
 }
 
