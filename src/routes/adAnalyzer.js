@@ -44,15 +44,22 @@ export function createAdAnalyzerRouter(overrides = {}) {
   router.post('/ad-analyzer-run', async (req, res) => {
     try {
       const body = req.body || {};
-      const queryBrand = String(body.query_brand || '').trim();
-      if (!queryBrand) {
-        return res.status(400).json({ error: 'query_brand is required.' });
-      }
-
       const sourceUrl = String(body.source_url || '').trim();
       if (sourceUrl && !isSafePublicExternalUrl(sourceUrl)) {
         return res.status(400).json({ error: 'source_url must be a valid public http(s) URL.' });
       }
+
+      const niche = normalizeNiche(body.niche);
+      const requestedMode = String(body.search_mode || '').trim().toLowerCase();
+      const rawQueryBrand = String(body.query_brand || '').trim();
+      const isMarketMode = requestedMode === 'market' || (!rawQueryBrand && !sourceUrl);
+      const tradeTitleMap = {
+        hvac: 'Top HVAC Meta Ads (US)',
+        plumbing: 'Top Plumbing Meta Ads (US)',
+        roofing: 'Top Roofing Meta Ads (US)',
+        multi_trade: 'Top Home Service Meta Ads (US)',
+      };
+      const queryBrand = rawQueryBrand || (isMarketMode ? tradeTitleMap[niche] : 'Meta Ad Library Scan');
 
       const rawAds = body.raw_ads;
       if (rawAds !== undefined && rawAds !== null && !Array.isArray(rawAds)) {
@@ -69,9 +76,8 @@ export function createAdAnalyzerRouter(overrides = {}) {
         return res.status(503).json({ error: 'APIFY_API_TOKEN is missing in .env and no raw_ads[] payload was provided.' });
       }
 
-      const niche = normalizeNiche(body.niche);
       const targetGeo = String(body.target_geo || 'US Local Market').trim().slice(0, 120) || 'US Local Market';
-      const maxRawAds = clampInt(body.max_raw_ads, 1, 100, 45);
+      const maxRawAds = clampInt(body.max_raw_ads, isMarketMode ? 30 : 10, 100, isMarketMode ? 36 : 45);
       const topK = clampInt(body.top_k, 1, 25, 12);
       const agencyId = body.agency_id || null;
 
@@ -100,6 +106,7 @@ export function createAdAnalyzerRouter(overrides = {}) {
         max_raw_ads: maxRawAds,
         top_k: topK,
         agency_id: agencyId,
+        search_mode: isMarketMode ? 'market' : 'brand',
         raw_ads: Array.isArray(rawAds) ? rawAds : null,
       });
 

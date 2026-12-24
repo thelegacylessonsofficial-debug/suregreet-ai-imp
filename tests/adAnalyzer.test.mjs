@@ -182,6 +182,38 @@ test('buildScraperRequest formats Apify curious_coder urls payload and caps boun
     0
   );
 
+  // Market-wide mode builds multi-keyword discovery URLs sorted by impressions_desc
+  const marketReq = buildScraperRequest(
+    { query_brand: '', source_url: '', target_geo: 'US', niche: 'roofing', search_mode: 'market', max_raw_ads: 36 },
+    {
+      scraperApiUrl:
+        'https://api.apify.com/v2/acts/curious_coder~facebook-ads-library-scraper/run-sync-get-dataset-items',
+      apifyToken: 'apify_test_token',
+    }
+  );
+  assert.equal(marketReq.isMarketMode, true);
+  assert.equal(marketReq.body.urls.length, 3);
+  assert.equal(marketReq.body['scrapePageAds.sortBy'], 'impressions_desc');
+  assert.ok(marketReq.body.limitPerSource >= 10);
+
+  // Market-wide diversity cap keeps <= 2 ads per advertiser and honors collation_count
+  const diversified = normalizeAndRankAds(
+    [
+      { ad_archive_id: 'b1', page_name: 'Dominant Roof Co', headline: 'H1', primary_text: 'Real roofing copy over twenty five chars.', days_active: 120, collation_count: 5 },
+      { ad_archive_id: 'b2', page_name: 'Dominant Roof Co', headline: 'H2', primary_text: 'Real roofing copy over twenty five chars.', days_active: 110, collation_count: 4 },
+      { ad_archive_id: 'b3', page_name: 'Dominant Roof Co', headline: 'H3', primary_text: 'Real roofing copy over twenty five chars.', days_active: 100, collation_count: 3 },
+      { ad_archive_id: 'c1', page_name: 'Challenger Roof Co', headline: 'H4', primary_text: 'Real roofing copy over twenty five chars.', days_active: 60, collation_count: 2 },
+    ],
+    'r1',
+    'Top Roofing',
+    3,
+    { diversifyPerAdvertiser: true, maxPerAdvertiser: 2 }
+  );
+  assert.equal(diversified.length, 3);
+  assert.equal(diversified[0].variation_count, 5);
+  assert.equal(diversified.filter((a) => a.advertiser_name === 'Dominant Roof Co').length, 2);
+  assert.equal(diversified.some((a) => a.advertiser_name === 'Challenger Roof Co'), true);
+
   const customUrl = 'https://www.facebook.com/ads/library/?active_status=active&view_all_page_id=12345';
   assert.equal(
     buildMetaAdLibraryUrl({ query_brand: 'Ignored', source_url: customUrl, target_geo: 'US' }),

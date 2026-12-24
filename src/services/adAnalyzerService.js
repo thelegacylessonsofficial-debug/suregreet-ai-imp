@@ -4,6 +4,13 @@ import { isSafePublicHttpUrl } from './scraperService.js';
 
 export const ALLOWED_NICHES = new Set(['hvac', 'plumbing', 'roofing', 'multi_trade']);
 
+export const MARKET_DISCOVERY_KEYWORDS = {
+  hvac: ['AC repair', 'AC tune up', 'HVAC replacement'],
+  plumbing: ['emergency plumber', 'drain cleaning', 'water heater'],
+  roofing: ['roof replacement', 'roof inspection', 'storm damage roof'],
+  multi_trade: ['AC repair', 'emergency plumber', 'roof replacement'],
+};
+
 export const ALLOWED_VERDICTS = new Set([
   'STEAL_AND_BEAT',
   'PROVEN_CONTROL',
@@ -164,11 +171,23 @@ export function buildMetaAdLibraryUrl({ query_brand, source_url, target_geo }) {
   return `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${country}&q=${q}&search_type=keyword_unordered&media_type=all`;
 }
 
+export function buildMarketDiscoveryUrls({ niche, target_geo }) {
+  const cleanNiche = normalizeNiche(niche);
+  const keywords = MARKET_DISCOVERY_KEYWORDS[cleanNiche] || MARKET_DISCOVERY_KEYWORDS.hvac;
+  const country = inferCountryCode(target_geo);
+  return keywords.map((kw) => ({
+    url: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${country}&q=${encodeURIComponent(kw)}&search_type=keyword_unordered&media_type=all`,
+  }));
+}
+
 /**
  * Formats input for curious_coder~facebook-ads-library-scraper (`urls` array + result cap),
- * or forwards standard JSON if SCRAPER_API_URL points to a custom non-Apify endpoint.
+ * supporting both targeted advertiser lookups and market-wide winning-ad discovery.
  */
-export function buildScraperRequest({ query_brand, source_url, target_geo, max_raw_ads }, cfg = getAdAnalyzerRuntimeConfig()) {
+export function buildScraperRequest(
+  { query_brand, source_url, target_geo, max_raw_ads, niche = 'hvac', search_mode = 'brand' },
+  cfg = getAdAnalyzerRuntimeConfig()
+) {
   const cappedCount = clampInt(max_raw_ads, 1, 100, 45);
   const scraperUrl = String(cfg.scraperApiUrl || DEFAULT_APIFY_ACTOR_URL).trim();
 
@@ -176,13 +195,19 @@ export function buildScraperRequest({ query_brand, source_url, target_geo, max_r
     throw new AdAnalyzerConfigError('SCRAPER_API_URL failed SSRF validation.');
   }
 
+  const isMarketMode =
+    search_mode === 'market' || (!String(source_url || '').trim() && !String(query_brand || '').trim());
+
   const isApify = /api\.apify\.com/i.test(scraperUrl);
   if (isApify) {
     if (!cfg.apifyToken) {
       throw new AdAnalyzerConfigError('APIFY_API_TOKEN is missing in .env.');
     }
-    const apifyCount = clampInt(max_raw_ads, 10, 100, 45);
-    const targetLibraryUrl = buildMetaAdLibraryUrl({ query_brand, source_url, target_geo });
+    const apifyCount = clampInt(max_raw_ads, isMarketMode ? 30 : 10, 100, isMarketMode ? 36 : 45);
+    const urls = isMarketMode
+      ? buildMarketDiscoveryUrls({ niche, target_geo })
+      : [{ url: buildMetaAdLibraryUrl({ query_brand, source_url, target_geo }) }];
+    const limitPerSource = Math.max(10, Math.floor(apifyCount / urls.length));
     const country = inferCountryCode(target_geo);
     return {
       url: scraperUrl,
@@ -191,15 +216,17 @@ export function buildScraperRequest({ query_brand, source_url, target_geo, max_r
         Authorization: `Bearer ${cfg.apifyToken}`,
       },
       body: {
-        urls: [{ url: targetLibraryUrl }],
+        urls,
         count: apifyCount,
-        limitPerSource: apifyCount,
+        limitPerSource,
         scrapeAdDetails: false,
         'scrapePageAds.activeStatus': 'active',
+        'scrapePageAds.sortBy': 'impressions_desc',
         'scrapePageAds.countryCode': country,
       },
       cappedCount: apifyCount,
       isApify: true,
+      isMarketMode,
     };
   }
 
@@ -216,14 +243,23 @@ export function buildScraperRequest({ query_brand, source_url, target_geo, max_r
     body: {
       query_brand,
       source_url: source_url || '',
+      niche: normalizeNiche(niche),
+      search_mode: isMarketMode ? 'market' : 'brand',
       limit: cappedCount,
     },
     cappedCount,
     isApify: false,
+    isMarketMode,
   };
 }
 
-export function normalizeAndRankAds(rawList, runId, fallbackBrand, topK = 12) {
+export function normalizeAndRankAds(
+  rawList,
+  runId,
+  fallbackBrand,
+  topK = 12,
+  { diversifyPerAdvertiser = false, maxPerAdvertiser = 2 } = {}
+) {
   const cappedTopK = clampInt(topK, 1, 25, 12);
   const byId = new Map();
   const copyCounts = new Map();
@@ -305,21 +341,40 @@ export function normalizeAndRankAds(rawList, runId, fallbackBrand, topK = 12) {
         landing_page_url: safeLandingUrl,
         days_active: parseDaysActive(a),
         status: 'unsorted',
+        _collationCount: Math.max(1, Number(a.collation_count || 1) || 1),
         _copyKey: copyKey,
       });
     }
   }
 
-  return Array.from(byId.values())
+  const scored = Array.from(byId.values())
     .map((ad) => {
-      const variation_count = copyCounts.get(ad._copyKey) || 1;
-      const signalScore = ad.days_active * 2 + variation_count * 10 + (ad.media_url ? 5 : 0);
-      const { _copyKey, ...cleanAd } = ad;
+      const variation_count = Math.max(copyCounts.get(ad._copyKey) || 1, ad._collationCount || 1);
+      const effectiveDays = Math.min(365, ad.days_active);
+      const contentBonus = ad.primary_text.length >= 25 ? 4 : 0;
+      const signalScore =
+        effectiveDays * 2 + variation_count * 12 + (ad.media_url ? 6 : 0) + contentBonus;
+      const { _copyKey, _collationCount, ...cleanAd } = ad;
       return { ...cleanAd, variation_count, _signalScore: signalScore };
     })
-    .sort((a, b) => b._signalScore - a._signalScore)
-    .slice(0, cappedTopK)
-    .map(({ _signalScore, ...ad }) => ad);
+    .sort((a, b) => b._signalScore - a._signalScore);
+
+  if (!diversifyPerAdvertiser) {
+    return scored.slice(0, cappedTopK).map(({ _signalScore, ...ad }) => ad);
+  }
+
+  const perBrand = new Map();
+  const picked = [];
+  for (const ad of scored) {
+    const brandKey = String(ad.advertiser_name || '').trim().toLowerCase();
+    const count = perBrand.get(brandKey) || 0;
+    if (count >= maxPerAdvertiser) continue;
+    perBrand.set(brandKey, count + 1);
+    const { _signalScore, ...cleanAd } = ad;
+    picked.push(cleanAd);
+    if (picked.length >= cappedTopK) break;
+  }
+  return picked;
 }
 
 export async function fetchLandingPageSnippet(url, fetchImpl = fetch) {
@@ -685,27 +740,28 @@ export async function auditSingleAd(ad, defaultNiche, deps = {}) {
 }
 
 export async function processAnalysisRun(
-  { runId, query_brand, source_url, niche, target_geo, max_raw_ads, top_k, agency_id, raw_ads },
+  { runId, query_brand, source_url, niche, target_geo, max_raw_ads, top_k, agency_id, raw_ads, search_mode = 'brand' },
   deps = {}
 ) {
   const supabase = deps.supabase || getSupabaseAdminClient();
   const cfg = deps.cfg || getAdAnalyzerRuntimeConfig();
   const fetchImpl = deps.fetchImpl || fetch;
   const geminiCaller = deps.callGeminiJson || callGeminiJson;
+  const isMarketMode = search_mode === 'market';
 
   try {
     let rawList = Array.isArray(raw_ads) ? raw_ads : null;
 
     if (!rawList) {
       const scraperReq = buildScraperRequest(
-        { query_brand, source_url, target_geo, max_raw_ads },
+        { query_brand, source_url, target_geo, max_raw_ads, niche, search_mode },
         cfg
       );
       const scrapeRes = await fetchImpl(scraperReq.url, {
         method: 'POST',
         headers: scraperReq.headers,
         body: JSON.stringify(scraperReq.body),
-        signal: AbortSignal.timeout(90000),
+        signal: AbortSignal.timeout(120000),
       });
       if (!scrapeRes.ok) {
         const errSnippet = await scrapeRes.text().catch(() => '');
@@ -724,7 +780,10 @@ export async function processAnalysisRun(
       rawList = rawList.slice(0, scraperReq.cappedCount);
     }
 
-    const ranked = normalizeAndRankAds(rawList, runId, query_brand, top_k);
+    const ranked = normalizeAndRankAds(rawList, runId, query_brand, top_k, {
+      diversifyPerAdvertiser: isMarketMode,
+      maxPerAdvertiser: 2,
+    });
     if (ranked.length === 0) {
       throw new Error('Scraper returned 0 usable ads.');
     }
@@ -792,6 +851,9 @@ export async function processAnalysisRun(
       takeaway: a.media_buyer_takeaway,
     }));
 
+    const scopeNote = isMarketMode
+      ? `Market-Wide Winners Discovery across multiple competing ${niche.toUpperCase()} advertisers. Name the strongest advertisers, explain exactly WHY their top ads win, and synthesize the best ideas to steal & beat.`
+      : `Single Competitor Deep Dive: ${query_brand}`;
     const llmCaller = deps.callGeminiJson || deps.callLlmJson || callLlmJson;
     const { parsed: battlecard, usage } = await llmCaller(
       {
@@ -801,7 +863,7 @@ export async function processAnalysisRun(
         systemPrompt: STRATEGIST_SYSTEM_PROMPT,
         parts: [
           {
-            text: `Competitor: ${query_brand}\nNiche: ${niche}\nGeo: ${target_geo}\nAudited Ads:\n${JSON.stringify(compactAds, null, 2)}`,
+            text: `${scopeNote}\nNiche: ${niche}\nGeo: ${target_geo}\nAudited Ads:\n${JSON.stringify(compactAds, null, 2)}`,
           },
         ],
         temperature: 0.3,
