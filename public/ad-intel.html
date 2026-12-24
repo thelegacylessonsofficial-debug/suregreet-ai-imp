@@ -440,6 +440,8 @@
         };
         resize();
         window.addEventListener('resize', resize);
+        const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+        if (ro && canvas.parentElement) ro.observe(canvas.parentElement);
 
         const phi = (1 + Math.sqrt(5)) / 2;
         const norm = (v) => {
@@ -639,6 +641,7 @@
         return () => {
           cancelAnimationFrame(rafId);
           window.removeEventListener('resize', resize);
+          if (ro) ro.disconnect();
         };
       }, [active]);
 
@@ -713,6 +716,8 @@
         };
         resize();
         window.addEventListener('resize', resize);
+        const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+        if (ro && canvas.parentElement) ro.observe(canvas.parentElement);
 
         const arms = 6;
         const particles = Array.from({ length: 380 }).map((_, i) => ({
@@ -907,6 +912,7 @@
         return () => {
           cancelAnimationFrame(rafId);
           window.removeEventListener('resize', resize);
+          if (ro) ro.disconnect();
         };
       }, [active, stagePhase]);
 
@@ -1619,7 +1625,7 @@
                 </div>
                 <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[#A1A1AA]">
                   <span className="w-2 h-2 rounded-full bg-[#22C55E] animate-pulse-dot" />
-                  <span className="hidden sm:inline">META AD LIBRARY | APIFY + GEMINI</span>
+                  <span className="hidden sm:inline">META AD LIBRARY | APIFY + GPT-5.6</span>
                   <span className="sm:hidden">LIVE</span>
                 </div>
               </div>
@@ -1720,7 +1726,7 @@
                   <div className="px-5 py-12 text-center space-y-1.5">
                     <p className="text-sm font-semibold text-[#111214]">No searches yet</p>
                     <p className="text-xs text-[#78716C]">
-                      Enter a competitor name or paste a Meta Ad Library URL above to scrape via Apify and score with Gemini.
+                      Enter a competitor name or paste a Meta Ad Library URL above to scrape via Apify and score with GPT-5.6-sol / GPT-5.5.
                     </p>
                   </div>
                 ) : (
