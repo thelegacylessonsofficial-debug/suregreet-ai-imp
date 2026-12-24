@@ -509,6 +509,13 @@ test('POST /api/ad-analyzer-run is auth-protected and runs raw_ads[] end-to-end 
     assert.match(uiHtml, /\/api\/ad-analyzer-runs/);
     assert.match(uiHtml, /\/api\/ad-analyzer-config/);
     assert.match(uiHtml, /postgres_changes/);
+    assert.match(uiHtml, /No searches yet/);
+    assert.equal(uiHtml.includes('HVAC_ADS'), false);
+    assert.equal(uiHtml.includes('PLUMBING_ADS'), false);
+    assert.equal(uiHtml.includes('ROOFING_ADS'), false);
+    assert.equal(uiHtml.includes('Replay Live Sort'), false);
+    assert.equal(uiHtml.includes('Replay this search'), false);
+    assert.equal(uiHtml.includes('Lone Star Comfort HVAC'), false);
     assert.equal(uiHtml.includes('/outreach/prospects'), false);
     assert.equal(uiHtml.includes('Pipeline CRM'), false);
     assert.equal(uiHtml.includes('service_role'), false);

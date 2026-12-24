@@ -118,7 +118,7 @@
     const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
     // =========================================================================
-    // 0. API AUTH & SUPABASE DATA ADAPTERS
+    // 1. AUTH & SUPABASE ADAPTERS (100% LIVE DATA — ZERO HARDCODED ADS/PRESETS)
     // =========================================================================
     const URL_PARAMS = new URLSearchParams(window.location.search);
     const AUTH_KEY = URL_PARAMS.get('key') || URL_PARAMS.get('token') || URL_PARAMS.get('admin_key') || '';
@@ -188,7 +188,7 @@
       const cat = String(row.category_bucket || '').toLowerCase();
       const raw = `${row.offer_deconstruction?.core_offer || ''} ${row.headline || ''}`.toLowerCase();
       if (cat.includes('emergency') || /(dispatch|same-day|2-hour|24\/7)/.test(raw)) return 'Same-Day Dispatch';
-      if (cat.includes('financing') || /(month|\/mo|apr|\$0 down|financ)/.test(raw)) return '0% Financing';
+      if (cat.includes('financing') || /(month|\/mo|apr|\$0 down|financ|0% interest)/.test(raw)) return '0% Financing';
       if (cat.includes('inspection') || /(free.*inspect|free.*scan|free.*camera|audit|report|2nd opinion)/.test(raw)) return 'Free Inspection';
       if (cat.includes('trust') || /(warranty|guarantee|year)/.test(raw)) return 'Warranty Guarantee';
       return 'Low-Ticket Tripwire';
@@ -205,7 +205,7 @@
     }
 
     function buildAdArt(row, tradeDisplay, verdictDisplay) {
-      const isRisk = verdictDisplay === 'COMPLIANCE RISK';
+      const isRisk = verdictDisplay === 'COMPLIANCE RISK' || verdictDisplay === 'FAILED';
       const isEmerg = String(row.category_bucket || '').toLowerCase().includes('emergency');
       const icon = isRisk ? 'alert' : isEmerg ? 'bolt' : tradeDisplay === 'Plumbing' ? 'drop' : tradeDisplay === 'Roofing' ? 'roof' : 'ac';
       const bg = isRisk
@@ -219,7 +219,7 @@
               : '#0F1419';
       const accent = isRisk ? '#FCA5A5' : isEmerg ? '#F59E0B' : '#4ADE80';
       const accentFg = isRisk ? '#3B0A0A' : '#090A0C';
-      const tag = isRisk ? 'POLICY RISK' : `${tradeDisplay.toUpperCase()} | ${String(row.category_bucket || 'AUDIT').split(' ')[0].toUpperCase()}`.slice(0, 18);
+      const tag = isRisk ? (verdictDisplay === 'FAILED' ? 'AUDIT ERROR' : 'POLICY RISK') : `${tradeDisplay.toUpperCase()} | ${String(row.category_bucket || 'AUDIT').split(' ')[0].toUpperCase()}`.slice(0, 18);
       const title = String(row.headline || row.advertiser_name || 'ACTIVE AD').toUpperCase().slice(0, 28);
       const sub = String(row.offer_deconstruction?.core_offer || row.cta_text || `${Number(row.days_active || 0)}d Active`).slice(0, 34);
       return { bg, accent, accentFg, icon, tag, title, sub };
@@ -246,15 +246,19 @@
       const adLibraryUrl = /^\d+$/.test(String(row.ad_archive_id || ''))
         ? `https://www.facebook.com/ads/library/?id=${encodeURIComponent(row.ad_archive_id)}`
         : landingUrl || 'https://www.facebook.com/ads/library/';
-      const confBase = Math.max(50, Math.min(99, Math.round(Number(row.confidence_pct || 85))));
+      const confBase = row.confidence_pct != null
+        ? Math.max(0, Math.min(100, Math.round(Number(row.confidence_pct))))
+        : null;
       const funnelFlag =
         row.verdict === 'COMPLIANCE_RISK'
           ? 'Needs human review'
-          : row.speed_to_lead_vulnerable
-            ? 'Speed-to-lead leak'
-            : row.page_matches_ad === false
-              ? 'Page breaks promise'
-              : null;
+          : row.status === 'failed'
+            ? 'Audit failed'
+            : row.speed_to_lead_vulnerable
+              ? 'Speed-to-lead leak'
+              : row.page_matches_ad === false
+                ? 'Page breaks promise'
+                : null;
 
       return {
         id: String(row.id),
@@ -277,17 +281,11 @@
         hook: deriveHookBucket(row),
         offer: deriveOfferBucket(row),
         stage: deriveStageBucket(row),
-        visualAuth: row.visual_authenticity || 'Clean Offer Graphic',
-        funnelType: row.funnel_type || 'Dedicated Landing Page',
+        visualAuth: row.visual_authenticity || 'Pending',
+        funnelType: row.funnel_type || 'Pending',
         verdict: verdictDisplay,
-        confidence: {
-          hook: confBase,
-          visual: Math.max(50, Math.min(99, confBase - 2)),
-          funnel: Math.max(50, Math.min(99, confBase - 1)),
-          stage: confBase,
-        },
+        confidence: confBase,
         latencyMs: Number(row.latency_ms || 0),
-        tokens: row.cost_usd ? Math.round((Number(row.cost_usd) * 1000000) / 1.1) : 0,
         costUsd: Number(row.cost_usd || 0),
         scores: {
           scroll: Number(row.scroll_stop_score ?? 0),
@@ -296,8 +294,8 @@
           friction: Number(row.conversion_friction_score ?? 0),
           risk: Number(row.policy_risk_score ?? 0),
         },
-        hookNote: row.hook_breakdown?.exact_hook || row.media_buyer_takeaway || 'Queued for multimodal analysis...',
-        visualNote: row.hook_breakdown?.visual_note || row.visual_authenticity || 'Awaiting visual inspection.',
+        hookNote: row.hook_breakdown?.exact_hook || row.media_buyer_takeaway || 'Waiting for Gemini audit...',
+        visualNote: row.hook_breakdown?.visual_note || row.visual_authenticity || '',
         offerCore: row.offer_deconstruction?.core_offer || row.headline || '—',
         offerWeakness: row.offer_deconstruction?.hidden_weakness || row.media_buyer_takeaway || '—',
         funnelFlag,
@@ -333,1282 +331,12 @@
           : [{ risk: 'No critical compliance flags detected.', safe: 'Maintain documented local proof and transparent pricing.' }],
         leak: {
           severity: leak.leak_severity || 'Medium',
-          bottleneck: leak.primary_bottleneck || 'Downstream follow-up bottleneck pending verification',
+          bottleneck: leak.primary_bottleneck || '—',
           impact: leak.agency_cpa_impact || '—',
           fix: leak.recommended_operational_fix || '—',
         },
       };
     }
-
-    // =========================================================================
-    // 1. RICH HOME-SERVICE AD DATASET (HVAC, PLUMBING, ROOFING)
-    //    10 unique ads per trade (30 total) + 12-ad All Trades Live Mix
-    // =========================================================================
-    const HVAC_ADS = [
-      {
-        id: 'hv-1',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 64,
-        variations: 4,
-        headline: '$49 21-Point AC Tune-Up or It Is Free',
-        primaryText: 'Dallas homeowners: Do not wait for 102 degree afternoons to discover a failing capacitor. Book our $49 21-Point AC Tune-Up this week or the visit is free. Same-day trucks across Plano and Dallas.',
-        cta: 'Book Now',
-        url: 'lonestarcomforthvac.com',
-        category: 'Tripwire Offer',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: 'Low-Ticket Tripwire',
-        stage: 'Problem Aware',
-        visualAuth: 'Clean Offer Graphic',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 96, visual: 93, funnel: 95, stage: 94 },
-        latencyMs: 812,
-        tokens: 2480,
-        costUsd: 0.00018,
-        scores: { scroll: 8.9, offer: 9.5, trust: 7.8, friction: 7.4, risk: 0.8 },
-        hookNote: 'Leads with local Dallas summer heat fear plus a risk-reversed $49 price anchor.',
-        visualNote: 'High-contrast dark offer card with legible mobile hierarchy, though lacks a real technician photo.',
-        offerCore: '$49 21-Point AC Tune-Up or Free',
-        offerWeakness: 'Links to a generic homepage instead of a dedicated 30-second tune-up calendar.',
-        funnelFlag: 'Page breaks promise',
-        funnelDetail: 'Ad promises a $49 tune-up booking slot, but dumps clicks onto a generic homepage with 11 navigation distractions.',
-        counterHook: 'Dallas AC running nonstop? Lock in our $49 21-Point Tune-Up + Free Thermal Duct Check in 30 seconds.',
-        art: { bg: '#0F1419', accent: '#4ADE80', accentFg: '#090A0C', icon: 'ac', tag: 'HVAC | $49', title: '$49 AC TUNE-UP', sub: 'Or The Visit Is Free' },
-      },
-      {
-        id: 'hv-2',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 51,
-        variations: 3,
-        headline: '2-Hour Emergency AC Repair Tonight',
-        primaryText: 'AC blowing warm air at 8 PM? Our NATE-certified local techs dispatch within 2 hours across Dallas County with $0 overtime fees on any approved repair tonight.',
-        cta: 'Call Now',
-        url: 'lonestarcomforthvac.com/emergency',
-        category: 'Emergency Dispatch',
-        format: 'Branded Truck Proof',
-        hook: 'Urgent Breakdown',
-        offer: 'Same-Day Dispatch',
-        stage: 'Urgent Buyer',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Direct Click-to-Call',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 97, visual: 92, funnel: 98, stage: 99 },
-        latencyMs: 784,
-        tokens: 2310,
-        costUsd: 0.00017,
-        scores: { scroll: 9.2, offer: 8.7, trust: 8.5, friction: 8.1, risk: 0.6 },
-        hookNote: 'Targets exact evening breakdown panic with a $0 overtime guarantee.',
-        visualNote: 'Authentic local service truck photo builds immediate neighborhood credibility.',
-        offerCore: '2-Hour Dispatch + $0 Overtime Fee',
-        offerWeakness: 'After-hours phone line rolls to voicemail after 6:30 PM during peak heatwaves.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Urgent evening click-to-call ads hit voicemail after 6:30 PM, losing $650+ emergency tickets to the next contractor.',
-        counterHook: 'AC out tonight in Dallas? Live local dispatch answers in 15 seconds, stocked truck rolling within 2 hours.',
-        art: { bg: '#111D35', accent: '#4ADE80', accentFg: '#090A0C', icon: 'bolt', tag: '2-HR DISPATCH', title: 'AC BLOWING WARM?', sub: '$0 Overtime Tonight' },
-      },
-      {
-        id: 'hv-3',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 78,
-        variations: 5,
-        headline: 'New High-SEER AC From $89/Month',
-        primaryText: 'Stop pouring repair money into a 12-year-old unit. Upgrade to a quiet variable-speed system for $89/month with $0 down and 0% APR for 18 months. Free in-home load calculation.',
-        cta: 'Get Quote',
-        url: 'lonestarcomforthvac.com/financing',
-        category: 'High-Ticket Financing',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: '0% Financing',
-        stage: 'Solution Comparison',
-        visualAuth: 'Clean Offer Graphic',
-        funnelType: 'Native Lead Form',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 94, visual: 91, funnel: 97, stage: 95 },
-        latencyMs: 842,
-        tokens: 2540,
-        costUsd: 0.00018,
-        scores: { scroll: 8.5, offer: 9.4, trust: 7.9, friction: 7.2, risk: 1.3 },
-        hookNote: 'Converts a $14,000 replacement objection into an approachable $89/month payment.',
-        visualNote: 'Clean payment breakdown card; adding a local install photo would lift CTR.',
-        offerCore: '$89/Mo | $0 Down | 0% APR 18 Mos',
-        offerWeakness: 'Native Meta Instant Forms sit uncalled for 4+ hours on weekends.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Native Meta Instant Forms lack automated sub-60-second SMS and voice callback, cutting close rates in half.',
-        counterHook: 'Unit over 10 years old? See your exact $89/mo replacement options with $0 down and a 10-year parts warranty.',
-        art: { bg: '#07241A', accent: '#4ADE80', accentFg: '#07241A', icon: 'ac', tag: '$0 DOWN', title: 'NEW AC $89/MO', sub: '0% APR For 18 Months' },
-      },
-      {
-        id: 'hv-4',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 42,
-        variations: 2,
-        headline: 'Meet Marcus: 2-Min Attic Coil Check',
-        primaryText: 'Watch our lead tech Marcus show the 1 dirty coil mistake that causes $1,800 compressor failures every July in North Texas. 1,400+ local 5-star reviews.',
-        cta: 'Learn More',
-        url: 'lonestarcomforthvac.com/coil-check',
-        category: 'Inspection & Diagnostic',
-        format: 'Tech Walkthrough',
-        hook: 'Local Weather',
-        offer: 'Free Inspection',
-        stage: 'Preventative',
-        visualAuth: 'Talking Head / UGC',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 93, visual: 97, funnel: 95, stage: 92 },
-        latencyMs: 865,
-        tokens: 2610,
-        costUsd: 0.00019,
-        scores: { scroll: 9.0, offer: 7.7, trust: 9.5, friction: 2.1, risk: 0.4 },
-        hookNote: 'Real uniformed technician demonstrating a specific $1,800 failure point.',
-        visualNote: 'Handheld attic walkthrough video outperforms polished studio ads on mobile feeds.',
-        offerCore: 'Free Attic Coil Diagnostic',
-        offerWeakness: 'Soft Learn More CTA under-monetizes high-intent viewers ready to book now.',
-        funnelFlag: null,
-        funnelDetail: 'Clean funnel match: dedicated video page with embedded calendar booking and transparent diagnostic pricing.',
-        counterHook: 'Before paying $14,000 for a new AC, watch our 2-minute camera check that saves 40% of units.',
-        art: { bg: '#1C1917', accent: '#F59E0B', accentFg: '#090A0C', icon: 'star', tag: 'TECH VIDEO', title: '4.9★ 1,400 REVIEWS', sub: '2-Min Attic Coil Check' },
-      },
-      {
-        id: 'hv-5',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 34,
-        variations: 2,
-        headline: 'Free 2nd Opinion on Any $10K+ Quote',
-        primaryText: 'Were you just told you need a brand new $14,000 AC system? Get a free camera-verified second opinion from a master technician before you sign.',
-        cta: 'Book Now',
-        url: 'lonestarcomforthvac.com/second-opinion',
-        category: 'Trust & Social Proof',
-        format: 'Tech Walkthrough',
-        hook: 'Hidden Damage',
-        offer: 'Free Inspection',
-        stage: 'Solution Comparison',
-        visualAuth: 'Talking Head / UGC',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 95, visual: 93, funnel: 94, stage: 97 },
-        latencyMs: 805,
-        tokens: 2420,
-        costUsd: 0.00018,
-        scores: { scroll: 9.4, offer: 9.1, trust: 9.2, friction: 2.4, risk: 0.7 },
-        hookNote: 'Intercepts bottom-of-funnel buyers holding a competitor quote right before they sign.',
-        visualNote: 'Direct-to-camera technician builds instant anti-salesman authority.',
-        offerCore: 'Free Camera-Verified 2nd Opinion',
-        offerWeakness: 'Only runs on weekday mornings; misses evening quote-comparison traffic.',
-        funnelFlag: null,
-        funnelDetail: 'Strong risk-reversed second-opinion booking flow with instant calendar confirmation.',
-        counterHook: 'Handed a $12,000+ AC replacement quote? Get a free live-camera second opinion today.',
-        art: { bg: '#18181B', accent: '#4ADE80', accentFg: '#090A0C', icon: 'shield', tag: '2ND OPINION', title: 'STOP $14K QUOTES', sub: 'Free Camera Verification' },
-      },
-      {
-        id: 'hv-6',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 19,
-        variations: 1,
-        headline: 'Up To $2,000 Federal HVAC Tax Credit',
-        primaryText: 'Claim up to $2,000 in federal energy tax credits plus $800 utility rebates when you upgrade to a heat pump before year-end. Check eligibility in 30 seconds.',
-        cta: 'Get Quote',
-        url: 'lonestarcomforthvac.com',
-        category: 'High-Ticket Financing',
-        format: 'Static Offer Card',
-        hook: 'Local Weather',
-        offer: 'Warranty Guarantee',
-        stage: 'Preventative',
-        visualAuth: 'Clean Offer Graphic',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'WATCH',
-        confidence: { hook: 88, visual: 87, funnel: 94, stage: 90 },
-        latencyMs: 829,
-        tokens: 2390,
-        costUsd: 0.00018,
-        scores: { scroll: 8.1, offer: 8.6, trust: 7.4, friction: 7.8, risk: 2.1 },
-        hookNote: 'Strong deadline-driven tax credit anchor, though slightly crowded text.',
-        visualNote: 'Clean badge design, lacks local Dallas utility logo context.',
-        offerCore: '$2,000 Tax Credit + $800 Rebate',
-        offerWeakness: 'Promised 30-second eligibility quiz does not exist on the destination page.',
-        funnelFlag: 'Page breaks promise',
-        funnelDetail: '30-second rebate eligibility quiz promised in ad copy is completely missing on the homepage.',
-        counterHook: 'See your exact 2026 HVAC tax credit + local utility rebate in 30 seconds before installing.',
-        art: { bg: '#0F172A', accent: '#4ADE80', accentFg: '#090A0C', icon: 'ac', tag: 'REBATE', title: '$2,000 TAX CREDIT', sub: 'Check Eligibility Fast' },
-      },
-      {
-        id: 'hv-7',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 28,
-        variations: 2,
-        headline: 'Hot Upstairs? Free Thermal Duct Scan',
-        primaryText: 'Is your upstairs bedroom 8 degrees warmer than downstairs? Our infrared duct scan pinpoints attic air leaks in 15 minutes free with any maintenance visit.',
-        cta: 'Book Now',
-        url: 'lonestarcomforthvac.com/ducts',
-        category: 'Inspection & Diagnostic',
-        format: 'Before & After',
-        hook: 'Hidden Damage',
-        offer: 'Free Inspection',
-        stage: 'Problem Aware',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 94, visual: 95, funnel: 92, stage: 93 },
-        latencyMs: 795,
-        tokens: 2410,
-        costUsd: 0.00018,
-        scores: { scroll: 8.8, offer: 8.3, trust: 8.9, friction: 3.1, risk: 0.5 },
-        hookNote: 'Hyper-relatable two-story home comfort symptom that stops scrolling immediately.',
-        visualNote: 'Split thermal camera visual clearly demonstrates unseen attic heat loss.',
-        offerCore: 'Free Infrared Thermal Duct Scan',
-        offerWeakness: 'Buries the free scan behind a paid maintenance requirement in the fine print.',
-        funnelFlag: null,
-        funnelDetail: 'Dedicated duct-sealing landing page matches the thermal scan promise cleanly.',
-        counterHook: 'Upstairs 8 degrees hotter than downstairs? Book a free 15-minute thermal duct scan this week.',
-        art: { bg: '#1F1209', accent: '#F59E0B', accentFg: '#090A0C', icon: 'ac', tag: 'THERMAL SCAN', title: 'HOT UPSTAIRS?', sub: '15-Min Duct Leak Test' },
-      },
-      {
-        id: 'hv-8',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 46,
-        variations: 3,
-        headline: 'No-Lemon 10-Year Parts & Labor Promise',
-        primaryText: 'Why 1,400+ Dallas families trust Lone Star Comfort: written upfront pricing, shoe covers at every door, and a 10-year parts and labor guarantee on every new install.',
-        cta: 'Get Quote',
-        url: 'lonestarcomforthvac.com/reviews',
-        category: 'Trust & Social Proof',
-        format: 'Review Proof Card',
-        hook: 'Review Authority',
-        offer: 'Warranty Guarantee',
-        stage: 'Solution Comparison',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 91, visual: 94, funnel: 93, stage: 92 },
-        latencyMs: 818,
-        tokens: 2360,
-        costUsd: 0.00018,
-        scores: { scroll: 8.2, offer: 8.5, trust: 9.4, friction: 2.8, risk: 0.4 },
-        hookNote: 'Directly neutralizes contractor distrust with a 10-year parts and labor warranty.',
-        visualNote: 'Verified local 5-star review overlay paired with clean uniformed team shot.',
-        offerCore: '10-Year Parts & Labor Guarantee',
-        offerWeakness: 'No immediate seasonal urgency hook to push fence-sitters this week.',
-        funnelFlag: null,
-        funnelDetail: 'Review landing page includes live financing calculator and local Dallas testimonials.',
-        counterHook: 'Every new AC we install in Dallas comes with a written 10-year parts and labor No-Lemon guarantee.',
-        art: { bg: '#14191F', accent: '#4ADE80', accentFg: '#090A0C', icon: 'star', tag: '10-YR WARRANTY', title: 'NO-LEMON PROMISE', sub: '1,400+ Dallas 5-Star Reviews' },
-      },
-      {
-        id: 'hv-9',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 14,
-        variations: 1,
-        headline: 'Cut Your Electric Bill In Half Guaranteed!',
-        primaryText: 'Dallas homeowners: Tired of $450 summer electric bills? Our new AC systems cut your power bill by 50% guaranteed or we pay the difference!',
-        cta: 'Learn More',
-        url: 'lonestarcomforthvac.com',
-        category: 'Tripwire Offer',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: 'Warranty Guarantee',
-        stage: 'Preventative',
-        visualAuth: 'Generic Stock / Template',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'COMPLIANCE RISK',
-        confidence: { hook: 89, visual: 90, funnel: 95, stage: 88 },
-        latencyMs: 790,
-        tokens: 2290,
-        costUsd: 0.00017,
-        scores: { scroll: 7.9, offer: 7.4, trust: 3.8, friction: 8.0, risk: 8.6 },
-        hookNote: 'Aggressive 50% guaranteed utility reduction claim triggers Meta misleading-claim filters.',
-        visualNote: 'Generic stock template lowers local homeowner trust.',
-        offerCore: 'Unverified 50% Bill Cut Guarantee',
-        offerWeakness: 'High risk of Meta ad disapproval and homeowner disputes.',
-        funnelFlag: 'Needs human review',
-        funnelDetail: 'Unsubstantiated 50% energy savings guarantee violates Meta financial/utility claim standards.',
-        counterHook: 'See how upgrading from a 10-SEER to 18-SEER variable system lowers peak Dallas cooling load.',
-        art: { bg: '#3B0A0A', accent: '#FCA5A5', accentFg: '#3B0A0A', icon: 'alert', tag: 'POLICY RISK', title: '50% BILL CUT!', sub: 'Flagged: Unverified Claim' },
-      },
-      {
-        id: 'hv-10',
-        trade: 'HVAC',
-        advertiser: 'Lone Star Comfort HVAC',
-        initials: 'LS',
-        city: 'Dallas, TX',
-        daysActive: 37,
-        variations: 2,
-        headline: '$0 Service Call Fee With Any Repair',
-        primaryText: 'AC making a loud buzzing noise or leaking water by the indoor unit? We waive our $89 diagnostic dispatch fee completely when you approve any repair.',
-        cta: 'Call Now',
-        url: 'lonestarcomforthvac.com/repair',
-        category: 'Emergency Dispatch',
-        format: 'Branded Truck Proof',
-        hook: 'Urgent Breakdown',
-        offer: 'Same-Day Dispatch',
-        stage: 'Urgent Buyer',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Direct Click-to-Call',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 95, visual: 92, funnel: 96, stage: 97 },
-        latencyMs: 804,
-        tokens: 2440,
-        costUsd: 0.00018,
-        scores: { scroll: 8.7, offer: 8.9, trust: 8.6, friction: 6.9, risk: 0.5 },
-        hookNote: 'Names exact audible/visual breakdown symptoms (buzzing, water leak).',
-        visualNote: 'Clean truck and technician visual reinforces fast local arrival.',
-        offerCore: '$0 Dispatch Fee With Any Repair',
-        offerWeakness: 'Click-to-call ads have no SMS fallback when dispatch lines are busy.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Peak afternoon call surges leave callers on hold for 4+ minutes without instant missed-call text-back.',
-        counterHook: 'AC buzzing or leaking water? $0 dispatch fee with repair and live pickup in under 15 seconds.',
-        art: { bg: '#101827', accent: '#4ADE80', accentFg: '#090A0C', icon: 'bolt', tag: '$0 DISPATCH', title: 'AC BUZZING?', sub: 'Fee Waived With Repair' },
-      },
-    ];
-
-    const PLUMBING_ADS = [
-      {
-        id: 'pl-1',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 72,
-        variations: 4,
-        headline: '$79 Any Drain Cleared + Free Camera',
-        primaryText: 'Main drain backing up again in Nashville? For $79 flat, our licensed plumbers clear your main line AND run a live HD sewer camera so you see the exact blockage on screen, or it is free.',
-        cta: 'Book Now',
-        url: 'clearflownashville.com/drain',
-        category: 'Tripwire Offer',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: 'Low-Ticket Tripwire',
-        stage: 'Problem Aware',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 97, visual: 95, funnel: 97, stage: 95 },
-        latencyMs: 798,
-        tokens: 2460,
-        costUsd: 0.00018,
-        scores: { scroll: 9.1, offer: 9.6, trust: 8.8, friction: 2.2, risk: 0.5 },
-        hookNote: 'Combines a flat $79 price anchor with visual proof (live HD sewer camera) and risk reversal.',
-        visualNote: 'Real pipe camera monitor shot proves transparency immediately.',
-        offerCore: '$79 Drain Clear + Free HD Camera',
-        offerWeakness: 'Booking calendar does not show same-day arrival windows without a phone call.',
-        funnelFlag: null,
-        funnelDetail: 'Dedicated $79 drain page with strong camera proof and clear flat-rate terms.',
-        counterHook: 'Main drain backing up? $79 flat-rate clear + FREE live HD sewer camera scope, or you pay $0.',
-        art: { bg: '#082F49', accent: '#4ADE80', accentFg: '#082F49', icon: 'drop', tag: 'PLUMBING | $79', title: 'FREE DRAIN CAM', sub: '$79 Clear Or Pay $0' },
-      },
-      {
-        id: 'pl-2',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 48,
-        variations: 3,
-        headline: '2-Hour Emergency Burst Pipe Dispatch',
-        primaryText: 'Active water leak or burst pipe under your sink? Stocked Nashville plumbing vans dispatch in under 2 hours, 7 days a week, with $0 dispatch fee on any approved repair.',
-        cta: 'Call Now',
-        url: 'clearflownashville.com/emergency',
-        category: 'Emergency Dispatch',
-        format: 'Branded Truck Proof',
-        hook: 'Urgent Breakdown',
-        offer: 'Same-Day Dispatch',
-        stage: 'Urgent Buyer',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Direct Click-to-Call',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 97, visual: 92, funnel: 98, stage: 99 },
-        latencyMs: 790,
-        tokens: 2340,
-        costUsd: 0.00017,
-        scores: { scroll: 9.3, offer: 8.7, trust: 8.3, friction: 8.3, risk: 0.6 },
-        hookNote: 'Addresses active water damage panic with a 2-hour local van promise.',
-        visualNote: 'Branded local plumbing van signals real inventory on wheels.',
-        offerCore: '2-Hour Dispatch + $0 Fee',
-        offerWeakness: 'Weekend emergency calls route to a slow third-party message service.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Weekend burst-pipe calls go to a message-taking service instead of live dispatch booking.',
-        counterHook: 'Water on your floor in Nashville? Live local dispatch answers in 15 seconds, $0 dispatch fee.',
-        art: { bg: '#0F172A', accent: '#4ADE80', accentFg: '#090A0C', icon: 'bolt', tag: 'EMERGENCY', title: '2-HR PIPE CREW', sub: '$0 Dispatch Fee 7 Days' },
-      },
-      {
-        id: 'pl-3',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 37,
-        variations: 2,
-        headline: 'Tankless Water Heater From $45/Mo',
-        primaryText: 'Endless hot water installed same day. Upgrade to a Navien tankless water heater from $45/month with $0 down and up to $600 in local utility rebates.',
-        cta: 'Get Quote',
-        url: 'clearflownashville.com',
-        category: 'High-Ticket Financing',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: '0% Financing',
-        stage: 'Solution Comparison',
-        visualAuth: 'Clean Offer Graphic',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 92, visual: 90, funnel: 95, stage: 94 },
-        latencyMs: 825,
-        tokens: 2490,
-        costUsd: 0.00018,
-        scores: { scroll: 8.3, offer: 9.1, trust: 7.6, friction: 7.9, risk: 1.4 },
-        hookNote: 'Strong $45/mo monthly payment anchor + $600 rebate hook.',
-        visualNote: 'Clean product card, lacks real garage wall-mount before/after photo.',
-        offerCore: 'Navien Tankless $45/Mo + $600 Off',
-        offerWeakness: 'Homepage dump has zero mention of the $600 utility rebate or $45/mo plan.',
-        funnelFlag: 'Page breaks promise',
-        funnelDetail: 'Destination URL dumps paid traffic onto a generic homepage with no tankless rebate calculator.',
-        counterHook: 'Ditch your rusty 10-year-old garage tank. Same-day tankless install from $45/mo + $600 rebate.',
-        art: { bg: '#134E4A', accent: '#4ADE80', accentFg: '#090A0C', icon: 'drop', tag: 'TANKLESS', title: '$45/MO + $600 OFF', sub: 'Same-Day Install' },
-      },
-      {
-        id: 'pl-4',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 31,
-        variations: 2,
-        headline: 'Water Bill Jumped $90? Hidden Slab Leak',
-        primaryText: 'Watch our master plumber pinpoint a hidden slab leak under Nashville tile in 12 minutes using acoustic sensors without breaking a single floor tile.',
-        cta: 'Book Now',
-        url: 'clearflownashville.com/slab-leak',
-        category: 'Inspection & Diagnostic',
-        format: 'Tech Walkthrough',
-        hook: 'Hidden Damage',
-        offer: 'Free Inspection',
-        stage: 'Problem Aware',
-        visualAuth: 'Talking Head / UGC',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 96, visual: 96, funnel: 95, stage: 94 },
-        latencyMs: 855,
-        tokens: 2580,
-        costUsd: 0.00019,
-        scores: { scroll: 9.2, offer: 8.1, trust: 9.3, friction: 2.5, risk: 0.5 },
-        hookNote: 'Calls out a specific $90 water-bill spike plus removes the fear of jackhammering tile.',
-        visualNote: 'Authentic plumber demonstrating acoustic leak gear on a real kitchen floor.',
-        offerCore: 'Non-Invasive Acoustic Slab Scan',
-        offerWeakness: 'Does not mention upfront diagnostic pricing or fee waiver with repair.',
-        funnelFlag: null,
-        funnelDetail: 'Dedicated slab-leak diagnostic landing page with strong trust proof.',
-        counterHook: 'Sudden $80+ spike on your Nashville water bill? We pinpoint hidden slab leaks without breaking tile.',
-        art: { bg: '#1E293B', accent: '#4ADE80', accentFg: '#090A0C', icon: 'drop', tag: 'SLAB LEAK', title: 'BILL JUMPED $90?', sub: 'Zero Tile Broken' },
-      },
-      {
-        id: 'pl-5',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 22,
-        variations: 2,
-        headline: 'Whole-Home Repipe in 2 Days Flat',
-        primaryText: 'Low water pressure or rusty tap water in an older home? Upgrade to PEX-A piping in 2 days with full drywall patching included and a 25-year transferrable warranty.',
-        cta: 'Get Quote',
-        url: 'clearflownashville.com/repipe',
-        category: 'Trust & Social Proof',
-        format: 'Before & After',
-        hook: 'Review Authority',
-        offer: 'Warranty Guarantee',
-        stage: 'Solution Comparison',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Native Lead Form',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 91, visual: 92, funnel: 94, stage: 92 },
-        latencyMs: 814,
-        tokens: 2430,
-        costUsd: 0.00018,
-        scores: { scroll: 8.4, offer: 8.6, trust: 8.9, friction: 7.1, risk: 0.8 },
-        hookNote: 'Directly removes the two biggest repipe objections: timeline (2 days) and drywall repair.',
-        visualNote: 'Clean manifold before/after shows craftsmanship immediately.',
-        offerCore: '2-Day PEX-A Repipe + Drywall Included',
-        offerWeakness: 'High-ticket repipe leads wait 6+ hours for an estimator callback.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'High-ticket $9,000+ repipe forms sit unworked for 6+ hours without automated estimator scheduling.',
-        counterHook: 'Rusty water or low pressure? Full PEX-A whole-home repipe in 2 days with drywall patched free.',
-        art: { bg: '#171717', accent: '#4ADE80', accentFg: '#090A0C', icon: 'shield', tag: 'PEX-A REPIPE', title: '2-DAY REPIPE', sub: '25-Yr Warranty Included' },
-      },
-      {
-        id: 'pl-6',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 54,
-        variations: 3,
-        headline: 'Same-Day Water Heater Swap | $150 Off',
-        primaryText: 'Cold shower this morning or puddle in the garage? Our Nashville trucks carry Bradford White 50-gallon heaters on board for same-day installation. Save $150 this week.',
-        cta: 'Call Now',
-        url: 'clearflownashville.com/water-heaters',
-        category: 'Emergency Dispatch',
-        format: 'Branded Truck Proof',
-        hook: 'Urgent Breakdown',
-        offer: 'Low-Ticket Tripwire',
-        stage: 'Urgent Buyer',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Direct Click-to-Call',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 96, visual: 93, funnel: 96, stage: 98 },
-        latencyMs: 801,
-        tokens: 2400,
-        costUsd: 0.00018,
-        scores: { scroll: 8.9, offer: 8.8, trust: 8.7, friction: 6.8, risk: 0.5 },
-        hookNote: 'Opens with immediate morning cold-shower pain and same-day on-truck stock.',
-        visualNote: 'Photo of stocked van with Bradford White boxes builds immediate confidence.',
-        offerCore: '$150 Off Same-Day Water Heater Swap',
-        offerWeakness: 'Early 6 AM calls when homeowners discover cold showers hit voicemail.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: '6 AM to 8 AM cold-shower calls hit voicemail before office dispatch opens at 8 AM.',
-        counterHook: 'Cold shower at 6:30 AM? Live Nashville dispatch answers 24/7 with $150 off same-day swaps.',
-        art: { bg: '#0E1F2F', accent: '#4ADE80', accentFg: '#090A0C', icon: 'drop', tag: '$150 OFF', title: 'COLD SHOWER?', sub: 'Same-Day Heater Swap' },
-      },
-      {
-        id: 'pl-7',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 41,
-        variations: 2,
-        headline: 'Trenchless Sewer Fix | Save Your Yard',
-        primaryText: 'Told you have to dig up your driveway and oak trees to fix a cracked sewer line? Our no-dig trenchless lining repairs it in 1 day with a 50-year structural rating.',
-        cta: 'Get Quote',
-        url: 'clearflownashville.com/trenchless',
-        category: 'High-Ticket Financing',
-        format: 'Before & After',
-        hook: 'Hidden Damage',
-        offer: 'Warranty Guarantee',
-        stage: 'Solution Comparison',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 94, visual: 95, funnel: 93, stage: 95 },
-        latencyMs: 830,
-        tokens: 2510,
-        costUsd: 0.00018,
-        scores: { scroll: 9.0, offer: 8.9, trust: 9.1, friction: 2.9, risk: 0.6 },
-        hookNote: 'Saves homeowners from the nightmare of excavating driveways and mature landscaping.',
-        visualNote: 'Before/after yard comparison clearly illustrates the no-dig advantage.',
-        offerCore: '1-Day No-Dig Sewer Lining | 50-Yr Rating',
-        offerWeakness: 'No monthly financing payment shown for $8,000+ sewer line jobs.',
-        funnelFlag: null,
-        funnelDetail: 'Dedicated trenchless landing page with video explainer and free camera second opinion.',
-        counterHook: 'Told to dig up your driveway for a sewer line? Fix it in 1 day with zero digging from $119/mo.',
-        art: { bg: '#112218', accent: '#4ADE80', accentFg: '#090A0C', icon: 'shield', tag: 'NO-DIG SEWER', title: 'SAVE YOUR YARD', sub: '1-Day Trenchless Lining' },
-      },
-      {
-        id: 'pl-8',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 29,
-        variations: 2,
-        headline: 'Free Whole-Home Water Hardness Test',
-        primaryText: 'White chalky buildup on your Nashville faucets and dry skin after every shower? Get a free 10-minute in-home water hardness test and see what is in your tap.',
-        cta: 'Book Now',
-        url: 'clearflownashville.com/water-quality',
-        category: 'Inspection & Diagnostic',
-        format: 'Tech Walkthrough',
-        hook: 'Local Weather',
-        offer: 'Free Inspection',
-        stage: 'Preventative',
-        visualAuth: 'Talking Head / UGC',
-        funnelType: 'Native Lead Form',
-        verdict: 'WATCH',
-        confidence: { hook: 90, visual: 91, funnel: 93, stage: 91 },
-        latencyMs: 810,
-        tokens: 2370,
-        costUsd: 0.00018,
-        scores: { scroll: 8.0, offer: 8.2, trust: 8.5, friction: 6.4, risk: 0.7 },
-        hookNote: 'Ties into visible daily annoyance (chalky faucet buildup) in hard-water zip codes.',
-        visualNote: 'Simple test-strip visual is authentic and easy to understand in 2 seconds.',
-        offerCore: 'Free 10-Min In-Home Water Test',
-        offerWeakness: 'Slow lead-form follow-up cools off preventative buyers quickly.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Preventative water-test forms receive no instant SMS booking link.',
-        counterHook: 'White buildup on your faucets? Book a free 10-minute water test and get $250 off filtration.',
-        art: { bg: '#0C2431', accent: '#4ADE80', accentFg: '#090A0C', icon: 'drop', tag: 'WATER TEST', title: 'HARD TAP WATER?', sub: 'Free 10-Min Home Test' },
-      },
-      {
-        id: 'pl-9',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 61,
-        variations: 3,
-        headline: '4.9 Stars From 1,850+ Nashville Homes',
-        primaryText: 'Licensed, background-checked plumbers who text you their photo before arriving and leave your bathroom spotless. Upfront flat-rate book pricing on every visit.',
-        cta: 'Book Now',
-        url: 'clearflownashville.com/about',
-        category: 'Trust & Social Proof',
-        format: 'Review Proof Card',
-        hook: 'Review Authority',
-        offer: 'Warranty Guarantee',
-        stage: 'Solution Comparison',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 93, visual: 95, funnel: 94, stage: 93 },
-        latencyMs: 808,
-        tokens: 2420,
-        costUsd: 0.00018,
-        scores: { scroll: 8.4, offer: 8.0, trust: 9.6, friction: 2.3, risk: 0.4 },
-        hookNote: 'Highlights technician photo-text arrival and spotless cleanup to win trust.',
-        visualNote: 'Clean team portrait and verified Google rating badge.',
-        offerCore: 'Upfront Flat-Rate Book Pricing',
-        offerWeakness: 'Could pair with a $50 first-visit voucher to capture immediate bookings.',
-        funnelFlag: null,
-        funnelDetail: 'High-trust brand page with instant online dispatch scheduler.',
-        counterHook: 'Upfront flat-rate plumbing with photo-text tech arrival and $50 off your first service.',
-        art: { bg: '#18181B', accent: '#F59E0B', accentFg: '#090A0C', icon: 'star', tag: '1,850 REVIEWS', title: '4.9★ NASHVILLE', sub: 'Upfront Flat-Rate Pricing' },
-      },
-      {
-        id: 'pl-10',
-        trade: 'Plumbing',
-        advertiser: 'ClearFlow Plumbing & Drain',
-        initials: 'CF',
-        city: 'Nashville, TN',
-        daysActive: 16,
-        variations: 1,
-        headline: 'Never Pay A Plumber Again With This Trick!',
-        primaryText: 'Nashville homeowners: Stop getting ripped off by greedy plumbers! Click here to see our secret $29 membership that fixes everything for free.',
-        cta: 'Learn More',
-        url: 'clearflownashville.com',
-        category: 'Tripwire Offer',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: 'Low-Ticket Tripwire',
-        stage: 'Preventative',
-        visualAuth: 'Generic Stock / Template',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'COMPLIANCE RISK',
-        confidence: { hook: 88, visual: 89, funnel: 95, stage: 87 },
-        latencyMs: 785,
-        tokens: 2260,
-        costUsd: 0.00017,
-        scores: { scroll: 7.4, offer: 6.8, trust: 3.4, friction: 8.2, risk: 8.2 },
-        hookNote: 'Clickbait "fixes everything for free" phrasing triggers Meta sensationalism flags.',
-        visualNote: 'Generic template clashes with the brand high-trust positioning.',
-        offerCore: 'Misleading "Free Everything" Club',
-        offerWeakness: 'Attracts low-value bargain hunters and risks ad rejection.',
-        funnelFlag: 'Needs human review',
-        funnelDetail: 'Deceptive "fixes everything for free" claim plus generic homepage dump.',
-        counterHook: 'Join our $19/mo Home Care Plan: annual flush, priority 2-hour dispatch, and 15% off repairs.',
-        art: { bg: '#3B0A0A', accent: '#FCA5A5', accentFg: '#3B0A0A', icon: 'alert', tag: 'POLICY RISK', title: 'FREE EVERYTHING?', sub: 'Flagged: Clickbait Claim' },
-      },
-    ];
-
-    const ROOFING_ADS = [
-      {
-        id: 'rf-1',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 84,
-        variations: 5,
-        headline: 'Free 15-Min 4K Drone Roof Inspection',
-        primaryText: 'Atlanta homeowners: You do not need a stranger climbing on your roof after last week hailstorm. Our local crew flies a 4K drone in 15 minutes and texts you a timestamped photo report free.',
-        cta: 'Book Now',
-        url: 'summitshieldatlanta.com/drone',
-        category: 'Inspection & Diagnostic',
-        format: 'Tech Walkthrough',
-        hook: 'Local Weather',
-        offer: 'Free Inspection',
-        stage: 'Problem Aware',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 98, visual: 98, funnel: 97, stage: 96 },
-        latencyMs: 810,
-        tokens: 2490,
-        costUsd: 0.00018,
-        scores: { scroll: 9.5, offer: 9.4, trust: 9.6, friction: 6.6, risk: 0.5 },
-        hookNote: 'Eliminates door-knocker distrust with a no-ladder 4K drone report texted in 15 minutes.',
-        visualNote: 'Crisp aerial 4K roof footage immediately differentiates from generic roofing ads.',
-        offerCore: 'Free 15-Min 4K Drone Photo Report',
-        offerWeakness: 'Post-storm call surges create a 48-hour scheduling backlog.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'After Atlanta hailstorms, single office lines overflow into voicemail while homeowners book the first roofer who answers.',
-        counterHook: 'Skip out-of-state door knockers. Our local Atlanta crew flies a 4K drone in 15 minutes and texts your report free.',
-        art: { bg: '#1C1917', accent: '#4ADE80', accentFg: '#090A0C', icon: 'roof', tag: 'ROOFING | 4K', title: 'FREE DRONE AUDIT', sub: '15-Min No-Ladder Report' },
-      },
-      {
-        id: 'rf-2',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 53,
-        variations: 3,
-        headline: 'New Class-4 Hail Roof From $129/Mo',
-        primaryText: 'Insurance denied your claim? Replace your aging roof with Class-4 impact shingles for $129/month, $0 down, and 12 months same-as-cash. Full 1-day install + magnetic nail sweep.',
-        cta: 'Get Quote',
-        url: 'summitshieldatlanta.com/financing',
-        category: 'High-Ticket Financing',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: '0% Financing',
-        stage: 'Solution Comparison',
-        visualAuth: 'Clean Offer Graphic',
-        funnelType: 'Native Lead Form',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 95, visual: 91, funnel: 96, stage: 95 },
-        latencyMs: 822,
-        tokens: 2450,
-        costUsd: 0.00018,
-        scores: { scroll: 8.8, offer: 9.3, trust: 8.5, friction: 7.3, risk: 1.1 },
-        hookNote: 'Directly captures homeowners whose insurance claims were denied.',
-        visualNote: 'Clean payment card; adding a 1-day install aerial photo would boost trust.',
-        offerCore: 'Class-4 Roof $129/Mo | $0 Down',
-        offerWeakness: 'Native Meta forms lack instant 60-second SMS qualification and booking.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Retail financing forms sit uncalled overnight, causing 40% lead decay by morning.',
-        counterHook: 'Insurance denied your roof? Upgrade to Class-4 hail shingles from $129/mo, $0 down, installed in 1 day.',
-        art: { bg: '#292524', accent: '#4ADE80', accentFg: '#090A0C', icon: 'roof', tag: '$0 DOWN ROOF', title: 'CLASS-4 $129/MO', sub: '1-Day Install | 50-Yr Warranty' },
-      },
-      {
-        id: 'rf-3',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 18,
-        variations: 1,
-        headline: 'Get A Free Roof Paid By Insurance!',
-        primaryText: 'Georgia homeowners with hail damage: Your insurance company owes you a brand new roof for FREE! Click now to check your zip code and waive your deductible.',
-        cta: 'Apply Now',
-        url: 'summitshieldatlanta.com',
-        category: 'Tripwire Offer',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: 'Warranty Guarantee',
-        stage: 'Preventative',
-        visualAuth: 'Generic Stock / Template',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'COMPLIANCE RISK',
-        confidence: { hook: 91, visual: 89, funnel: 95, stage: 89 },
-        latencyMs: 789,
-        tokens: 2320,
-        costUsd: 0.00017,
-        scores: { scroll: 7.8, offer: 8.0, trust: 3.1, friction: 8.4, risk: 9.4 },
-        hookNote: 'Illegal deductible-waiver language risks immediate Meta ad account ban and state fines.',
-        visualNote: 'Generic storm-chaser template erodes local brand equity.',
-        offerCore: 'Prohibited "Free Insurance Roof" Claim',
-        offerWeakness: 'Severe Meta policy and legal compliance exposure.',
-        funnelFlag: 'Needs human review',
-        funnelDetail: 'Prohibited deductible-waiver insurance claim risks immediate Meta ad account suspension.',
-        counterHook: 'Not sure if hail bruised your shingles? Get a documented 4K storm photo report to review with your adjuster.',
-        art: { bg: '#450A0A', accent: '#FCA5A5', accentFg: '#450A0A', icon: 'alert', tag: 'POLICY RISK', title: 'FREE INSURANCE ROOF', sub: 'Flagged: High Ban Risk' },
-      },
-      {
-        id: 'rf-4',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 39,
-        variations: 3,
-        headline: 'Same-Day Emergency Roof Tarp Crew',
-        primaryText: 'Active ceiling leak during tonight storm? Our local Atlanta repair crew dispatches same day to tarp, seal flashing, and stop interior drywall damage fast.',
-        cta: 'Call Now',
-        url: 'summitshieldatlanta.com/leak',
-        category: 'Emergency Dispatch',
-        format: 'Branded Truck Proof',
-        hook: 'Urgent Breakdown',
-        offer: 'Same-Day Dispatch',
-        stage: 'Urgent Buyer',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Direct Click-to-Call',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 96, visual: 93, funnel: 98, stage: 98 },
-        latencyMs: 801,
-        tokens: 2410,
-        costUsd: 0.00018,
-        scores: { scroll: 8.9, offer: 8.5, trust: 8.4, friction: 8.2, risk: 0.5 },
-        hookNote: 'Targets immediate ceiling-drip panic during active Atlanta rainstorms.',
-        visualNote: 'Real crew sealing flashing in wet conditions feels unmistakably authentic.',
-        offerCore: 'Same-Day Tarp & Flashing Seal',
-        offerWeakness: 'Storm-night calls overflow a single office line straight into voicemail.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'Storm-night emergency calls overflow a single office line straight into voicemail.',
-        counterHook: 'Ceiling dripping tonight in Atlanta? Live local line answers 24/7 for same-day emergency tarping.',
-        art: { bg: '#431407', accent: '#F59E0B', accentFg: '#090A0C', icon: 'bolt', tag: 'STORM CREW', title: 'CEILING LEAKING?', sub: 'Same-Day Tarp & Seal' },
-      },
-      {
-        id: 'rf-5',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 45,
-        variations: 3,
-        headline: 'Before & After: 1-Day Atlanta Tear-Off',
-        primaryText: 'See how our local crew stripped 22-year-old curled shingles and installed a lifetime GAF Timberline HDZ roof in 9 hours flat. Zero nails left in the driveway.',
-        cta: 'Get Quote',
-        url: 'summitshieldatlanta.com/gallery',
-        category: 'Trust & Social Proof',
-        format: 'Before & After',
-        hook: 'Review Authority',
-        offer: 'Warranty Guarantee',
-        stage: 'Solution Comparison',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 95, visual: 97, funnel: 94, stage: 93 },
-        latencyMs: 836,
-        tokens: 2530,
-        costUsd: 0.00019,
-        scores: { scroll: 8.7, offer: 8.2, trust: 9.2, friction: 2.6, risk: 0.6 },
-        hookNote: 'Pairs a dramatic 1-day transformation with the #1 homeowner pet peeve (driveway nails).',
-        visualNote: 'High-contrast split-screen drone before/after stops mobile scrollers.',
-        offerCore: '9-Hour Install + Magnetic Nail Sweep',
-        offerWeakness: 'Does not include a rough price range or monthly payment estimate.',
-        funnelFlag: null,
-        funnelDetail: 'Strong before/after gallery page paired with an instant quote request form.',
-        counterHook: 'See a full 1-day Atlanta roof replacement from 7 AM tear-off to 4 PM magnetic nail sweep.',
-        art: { bg: '#1F2937', accent: '#4ADE80', accentFg: '#090A0C', icon: 'roof', tag: 'BEFORE / AFTER', title: '1-DAY TEAR-OFF', sub: 'GAF Timberline HDZ' },
-      },
-      {
-        id: 'rf-6',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 33,
-        variations: 2,
-        headline: '$299 Full Roof Tune-Up & Pipe Boot Seal',
-        primaryText: '90% of Atlanta roof leaks start at cracked rubber pipe boots, not the shingles. Book our $299 Roof Tune-Up to reseal all boots, flashing, and exposed nails before spring storms.',
-        cta: 'Book Now',
-        url: 'summitshieldatlanta.com/tune-up',
-        category: 'Tripwire Offer',
-        format: 'Tech Walkthrough',
-        hook: 'Hidden Damage',
-        offer: 'Low-Ticket Tripwire',
-        stage: 'Problem Aware',
-        visualAuth: 'Talking Head / UGC',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 95, visual: 94, funnel: 93, stage: 94 },
-        latencyMs: 815,
-        tokens: 2470,
-        costUsd: 0.00018,
-        scores: { scroll: 9.1, offer: 8.9, trust: 9.0, friction: 2.7, risk: 0.5 },
-        hookNote: 'Educates homeowners on cracked pipe boots to build instant honest-roofer authority.',
-        visualNote: 'Close-up of a cracked rubber pipe boot is a powerful pattern interrupt.',
-        offerCore: '$299 Pipe Boot & Flashing Tune-Up',
-        offerWeakness: 'Great entry tripwire, but lacks a credit-toward-replacement guarantee.',
-        funnelFlag: null,
-        funnelDetail: 'Dedicated tune-up checkout page with clear scope of work.',
-        counterHook: '90% of roof leaks start at $12 rubber pipe boots. Reseal your whole roof for $249 this week.',
-        art: { bg: '#18181B', accent: '#4ADE80', accentFg: '#090A0C', icon: 'roof', tag: '$299 TUNE-UP', title: 'PIPE BOOT LEAK?', sub: 'Reseal Before Storms' },
-      },
-      {
-        id: 'rf-7',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 26,
-        variations: 2,
-        headline: 'Instant Satellite Roof Estimate In 60s',
-        primaryText: 'Want to know what a new architectural shingle roof costs on your Atlanta home without a 2-hour kitchen table sales pitch? Get a satellite price range in 60 seconds.',
-        cta: 'Get Quote',
-        url: 'summitshieldatlanta.com',
-        category: 'Inspection & Diagnostic',
-        format: 'Static Offer Card',
-        hook: 'Price Anchor',
-        offer: 'Free Inspection',
-        stage: 'Solution Comparison',
-        visualAuth: 'Clean Offer Graphic',
-        funnelType: 'Generic Homepage Dump',
-        verdict: 'STEAL & BEAT',
-        confidence: { hook: 93, visual: 90, funnel: 96, stage: 95 },
-        latencyMs: 802,
-        tokens: 2390,
-        costUsd: 0.00018,
-        scores: { scroll: 9.0, offer: 8.7, trust: 8.1, friction: 8.0, risk: 0.6 },
-        hookNote: 'Directly attacks the dreaded 2-hour kitchen table sales pitch.',
-        visualNote: 'Satellite map outline graphic clearly communicates zero-pressure quoting.',
-        offerCore: '60-Second Satellite Roof Price',
-        offerWeakness: 'Links to homepage where the satellite estimator is buried 4 scrolls down.',
-        funnelFlag: 'Page breaks promise',
-        funnelDetail: 'Promises a 60-second satellite price range, but drops visitors onto a generic homepage.',
-        counterHook: 'Get a 60-second satellite roof quote for your Atlanta address with zero kitchen-table pitch.',
-        art: { bg: '#0F172A', accent: '#4ADE80', accentFg: '#090A0C', icon: 'roof', tag: '60-SEC QUOTE', title: 'SATELLITE PRICE', sub: 'Zero Sales Pitch' },
-      },
-      {
-        id: 'rf-8',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 67,
-        variations: 4,
-        headline: 'GAF Master Elite | Top 2% In Georgia',
-        primaryText: 'Backed by a 50-year non-prorated material warranty and 25-year workmanship coverage. 940+ Atlanta homeowners rated Summit Shield 4.9 stars on Google.',
-        cta: 'Learn More',
-        url: 'summitshieldatlanta.com/warranty',
-        category: 'Trust & Social Proof',
-        format: 'Review Proof Card',
-        hook: 'Review Authority',
-        offer: 'Warranty Guarantee',
-        stage: 'Solution Comparison',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 92, visual: 94, funnel: 93, stage: 94 },
-        latencyMs: 819,
-        tokens: 2440,
-        costUsd: 0.00018,
-        scores: { scroll: 8.2, offer: 8.6, trust: 9.5, friction: 2.4, risk: 0.4 },
-        hookNote: 'Top 2% GAF Master Elite credential + 25-year workmanship warranty separates from storm chasers.',
-        visualNote: 'Clean certification badge paired with real crew photo.',
-        offerCore: '50-Yr Material + 25-Yr Workmanship',
-        offerWeakness: 'Weak Learn More CTA leaves high-intent comparison shoppers without a direct booking prompt.',
-        funnelFlag: null,
-        funnelDetail: 'Dedicated warranty comparison page with clear local proof.',
-        counterHook: 'Compare our 25-year workmanship warranty against any Atlanta roofing quote before you sign.',
-        art: { bg: '#171717', accent: '#F59E0B', accentFg: '#090A0C', icon: 'star', tag: 'TOP 2% GAF', title: '940+ 5-STAR ROOFS', sub: '25-Yr Workmanship Warranty' },
-      },
-      {
-        id: 'rf-9',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 24,
-        variations: 2,
-        headline: 'Metal Standing-Seam Roofs Built For Life',
-        primaryText: 'Never replace your roof again. Custom-rolled 24-gauge standing seam metal roofs installed in Atlanta with hidden fasteners and 0% APR financing for 18 months.',
-        cta: 'Get Quote',
-        url: 'summitshieldatlanta.com/metal',
-        category: 'High-Ticket Financing',
-        format: 'Before & After',
-        hook: 'Local Weather',
-        offer: '0% Financing',
-        stage: 'Preventative',
-        visualAuth: 'Real Local Proof',
-        funnelType: 'Native Lead Form',
-        verdict: 'WATCH',
-        confidence: { hook: 89, visual: 93, funnel: 92, stage: 90 },
-        latencyMs: 827,
-        tokens: 2460,
-        costUsd: 0.00018,
-        scores: { scroll: 8.3, offer: 8.4, trust: 8.8, friction: 6.7, risk: 0.5 },
-        hookNote: 'Targets affluent Atlanta homeowners looking for a permanent architectural upgrade.',
-        visualNote: 'Matte black standing seam photo looks premium on Instagram feeds.',
-        offerCore: '24-Gauge Metal | 0% APR 18 Mos',
-        offerWeakness: 'Native lead form collects name/phone without qualifying roof size or timeline.',
-        funnelFlag: 'Speed-to-lead leak',
-        funnelDetail: 'High-ticket $25K+ metal roof inquiries wait up to 24 hours for a specialist callback.',
-        counterHook: 'Upgrade to matte-black standing seam metal with 0% APR for 18 months. Instant 60s estimate.',
-        art: { bg: '#111214', accent: '#4ADE80', accentFg: '#090A0C', icon: 'roof', tag: 'METAL ROOF', title: 'STANDING SEAM', sub: '0% APR For 18 Months' },
-      },
-      {
-        id: 'rf-10',
-        trade: 'Roofing',
-        advertiser: 'Summit Shield Roofing',
-        initials: 'SS',
-        city: 'Atlanta, GA',
-        daysActive: 35,
-        variations: 2,
-        headline: 'Attic Heat Trapping? Free Ridge Vent Check',
-        primaryText: 'Poor roof ventilation bakes your shingles from the inside and spikes summer AC bills. Get a free attic ventilation & decking check with our 4K drone audit.',
-        cta: 'Book Now',
-        url: 'summitshieldatlanta.com/ventilation',
-        category: 'Inspection & Diagnostic',
-        format: 'Tech Walkthrough',
-        hook: 'Hidden Damage',
-        offer: 'Free Inspection',
-        stage: 'Preventative',
-        visualAuth: 'Talking Head / UGC',
-        funnelType: 'Dedicated Landing Page',
-        verdict: 'PROVEN CONTROL',
-        confidence: { hook: 93, visual: 94, funnel: 92, stage: 91 },
-        latencyMs: 814,
-        tokens: 2430,
-        costUsd: 0.00018,
-        scores: { scroll: 8.6, offer: 8.4, trust: 9.1, friction: 2.5, risk: 0.5 },
-        hookNote: 'Connects unseen attic heat damage directly to premature shingle aging.',
-        visualNote: 'Estimator measuring 145 degree attic temps on camera creates genuine urgency.',
-        offerCore: 'Free Attic Ventilation & Drone Check',
-        offerWeakness: 'Could add a same-week booking incentive to increase conversion speed.',
-        funnelFlag: null,
-        funnelDetail: 'Clean diagnostic landing page with embedded inspection calendar.',
-        counterHook: '145 degree attic baking your shingles? Book a free 4K drone + ridge vent check this week.',
-        art: { bg: '#26170A', accent: '#F59E0B', accentFg: '#090A0C', icon: 'roof', tag: 'VENTILATION', title: '145° ATTIC HEAT', sub: 'Free Ridge Vent Audit' },
-      },
-    ];
-
-    const ALL_TRADES_MIX = [
-      HVAC_ADS[0], HVAC_ADS[1], HVAC_ADS[2], HVAC_ADS[3],
-      PLUMBING_ADS[0], PLUMBING_ADS[1], PLUMBING_ADS[2], PLUMBING_ADS[3],
-      ROOFING_ADS[0], ROOFING_ADS[1], ROOFING_ADS[2], ROOFING_ADS[4],
-    ];
-
-    const PRESETS = [
-      {
-        id: 'all',
-        name: 'All Trades Live Mix (HVAC + Plumbing + Roofing)',
-        shortTitle: 'All Trades Live Mix',
-        tradeLabel: 'Multi-Trade',
-        city: 'US Benchmark',
-        adCount: 12,
-        getAds: () => ALL_TRADES_MIX,
-        battlecard: {
-          verdict: 'Top local home-service competitors win impression share with sub-$80 risk-reversed diagnostic tripwires ($49 AC Tune-Up, $79 Drain Camera, Free 4K Drone Roof Audit) feeding $0-down monthly replacements. However, 7 of 12 active ads leak high-intent clicks through generic homepage dumps and after-hours voicemail.',
-          dominant: 'Two-step offer ladder: low-ticket diagnostic entry paired with $45 to $129/mo zero-down financing.',
-          fatigue: 'Heavy reliance on static offer templates and generic homepages that break the exact ad promise.',
-          whitespace: '25-second uniformed technician video proof paired with guaranteed 24/7 live emergency call pickup under 20 seconds.',
-          counterAds: [
-            {
-              trade: 'HVAC',
-              format: 'Static / Before-After',
-              name: '$49 Tune-Up + Live Booking Lock',
-              hook: 'Dallas AC running nonstop? Lock in our $49 21-Point Tune-Up + Free Thermal Duct Check.',
-              visual: 'Split-screen thermal camera duct leak image + crisp $49 badge with 30-second calendar callout.',
-              headline: '$49 AC Tune-Up + Free Thermal Check',
-              copy: 'Do not wait for a 102 degree breakdown. Book our $49 21-Point Tune-Up this week and get a free thermal duct leak check included. Pick your exact 2-hour arrival window in 30 seconds.',
-              edge: 'Fixes their generic homepage dump with an instant 30-second calendar lock.',
-            },
-            {
-              trade: 'Plumbing',
-              format: '25s Technician Selfie Video',
-              name: 'Live HD Sewer Camera Proof',
-              hook: 'If your Nashville drain clogs every 6 months, look at what is actually inside your pipe.',
-              visual: 'Uniformed plumber holding an HD sewer monitor in a driveway, showing real root intrusion for 4 seconds.',
-              headline: '$79 Drain Clear + Free HD Camera',
-              copy: 'Snaking blind only buys a few weeks. For $79 flat, our licensed Nashville plumbers clear your main line AND show you live HD camera footage of your pipe, or you pay $0.',
-              edge: 'Replaces generic plumbing stock art with undeniable on-site camera proof.',
-            },
-            {
-              trade: 'Roofing',
-              format: 'Local Offer Card',
-              name: 'No-Ladder 4K Drone Hail Audit',
-              hook: 'You do not need an out-of-state stranger climbing on your roof after a hailstorm.',
-              visual: 'Crisp 4K aerial shingle frame with timestamped report mockup and local Georgia license badge.',
-              headline: 'Free 15-Min 4K Drone Roof Report',
-              copy: 'Skip the pushy door-knockers. Our local crew flies a 4K drone over your roof in 15 minutes and texts you a timestamped photo report the same day. Zero obligation.',
-              edge: 'Stays 100% Meta compliant while beating risky insurance-waiver competitors.',
-            },
-          ],
-          compliance: [
-            { risk: '"Free roof paid by insurance + waive your deductible" claim', safe: '"Documented 4K storm photo report to review with your insurance adjuster"' },
-            { risk: 'Generic homepage links on specific $49 / $45/mo offer ads', safe: 'Dedicated single-offer landing pages matching the exact ad headline and price' },
-          ],
-          leak: {
-            severity: 'High',
-            bottleneck: 'After-Hours Voicemail & Unworked Native Meta Lead Forms',
-            impact: 'Over half of analyzed home-service ads drive urgent phone calls or native lead forms with no automated instant callback. When response lags 30+ minutes or hits voicemail after 6 PM, agency CPA doubles even when creative CTR is strong.',
-            fix: 'Deploy 24/7 AI live call pickup and sub-60-second automated SMS/voice callbacks on every Meta Instant Form, booking qualified jobs directly onto the dispatch calendar.',
-          },
-        },
-      },
-      {
-        id: 'hvac',
-        name: 'Lone Star Comfort HVAC (Dallas, TX)',
-        shortTitle: 'Lone Star Comfort HVAC',
-        tradeLabel: 'HVAC',
-        city: 'Dallas, TX',
-        adCount: 10,
-        getAds: () => HVAC_ADS,
-        battlecard: {
-          verdict: 'Lone Star Comfort HVAC dominates Dallas impression share with $49 tune-up tripwires and $89/mo financing, but leaks high-intent clicks by dumping $49 ads onto a generic homepage and letting evening emergency calls hit voicemail.',
-          dominant: '$49 21-Point Tune-Up entry offer paired with $89/mo $0-down replacement financing.',
-          fatigue: 'Static offer banners repeated across 4 ad sets plus one high-risk 50% electric bill guarantee.',
-          whitespace: 'Live 2-minute attic coil walkthroughs paired with instant 24/7 emergency booking confirmation.',
-          counterAds: [
-            {
-              trade: 'HVAC',
-              format: 'Static / Before-After',
-              name: 'Thermal Duct Scan + $49 Tune-Up',
-              hook: 'Upstairs 8 degrees hotter than downstairs? Lock in a $49 Tune-Up + Free Thermal Scan.',
-              visual: 'Infrared attic duct image beside a clean $49 booking card with Dallas truck badge.',
-              headline: '$49 AC Tune-Up + Free Thermal Scan',
-              copy: 'Stop waiting on hold. Lock in our $49 21-Point AC Tune-Up online in 30 seconds and get a free thermal duct leak check included. Same-day Dallas trucks.',
-              edge: 'Matches the ad promise on a dedicated booking page instead of a generic homepage.',
-            },
-            {
-              trade: 'HVAC',
-              format: '25s Technician Selfie Video',
-              name: 'Free Camera Second Opinion',
-              hook: 'Just handed a $14,000 AC replacement quote? Watch this before signing.',
-              visual: 'Master tech in uniform standing by an outdoor condenser holding a diagnostic tablet.',
-              headline: 'Free Live-Camera 2nd Opinion',
-              copy: 'Our NATE-certified master techs show you live camera proof of your coil and compressor before recommending a replacement. Free second opinion across Dallas.',
-              edge: 'Captures high-ticket replacement buyers holding a competitor quote right now.',
-            },
-            {
-              trade: 'HVAC',
-              format: 'Local Offer Card',
-              name: '24/7 Live Dispatch Guarantee',
-              hook: 'AC blowing warm air at 9 PM? Live local dispatch answers in 15 seconds.',
-              visual: 'High-contrast night-service truck card with "$0 Overtime Tonight" stamp.',
-              headline: '2-Hour Night AC Rescue | $0 OT',
-              copy: 'No voicemail, no waiting until morning. Call our 24/7 Dallas line for 2-hour emergency AC repair with $0 overtime fees on approved repairs.',
-              edge: 'Directly exploits their 6:30 PM voicemail leak during peak Dallas heat.',
-            },
-          ],
-          compliance: [
-            { risk: '"Cut your electric bill by 50% guaranteed or we pay the difference"', safe: '"See how upgrading from 10-SEER to 18-SEER lowers peak summer cooling load"' },
-            { risk: 'Missing 30-second rebate eligibility quiz on destination homepage', safe: 'Dedicated 3-step rebate estimator page matching the ad promise' },
-          ],
-          leak: {
-            severity: 'High',
-            bottleneck: 'Evening Emergency Calls Hitting Voicemail & Unworked Financing Forms',
-            impact: 'High-intent emergency AC calls after 6:30 PM go unanswered, costing $220+ per missed call in peak Dallas heat while weekend financing forms go cold.',
-            fix: 'Connect 24/7 AI live call answering and sub-60-second Meta form callbacks so every emergency and replacement lead books on the first touch.',
-          },
-        },
-      },
-      {
-        id: 'plumbing',
-        name: 'ClearFlow Plumbing & Drain (Nashville, TN)',
-        shortTitle: 'ClearFlow Plumbing & Drain',
-        tradeLabel: 'Plumbing',
-        city: 'Nashville, TN',
-        adCount: 10,
-        getAds: () => PLUMBING_ADS,
-        battlecard: {
-          verdict: 'ClearFlow Plumbing & Drain wins Nashville with a strong $79 drain clear + free HD sewer camera hook, but loses high-ticket repipe and tankless water heater leads to slow weekend callbacks and a generic homepage dump.',
-          dominant: '$79 flat-rate drain clear + free HD camera inspection leading into trenchless sewer and repipe upsells.',
-          fatigue: 'Generic tankless offer graphics with zero mention of the $600 utility rebate on the landing page.',
-          whitespace: 'Acoustic slab-leak proof videos paired with 24/7 live morning dispatch for 6 AM cold-shower calls.',
-          counterAds: [
-            {
-              trade: 'Plumbing',
-              format: 'Static / Before-After',
-              name: '2-Day PEX-A Whole-Home Repipe',
-              hook: 'Rusty tap water or low pressure? Full PEX-A repipe in 2 days with drywall patched free.',
-              visual: 'Clean PEX-A manifold before/after split with 25-year transferrable warranty seal.',
-              headline: '2-Day Repipe | Drywall Patched',
-              copy: 'Upgrade to PEX-A piping in 2 days with full drywall patching included and a 25-year transferrable warranty. Book your instant estimate today.',
-              edge: 'Removes the top two homeowner repipe fears: downtime and drywall mess.',
-            },
-            {
-              trade: 'Plumbing',
-              format: '25s Technician Selfie Video',
-              name: 'Live HD Sewer Camera Proof',
-              hook: 'Drain backing up every 6 months? See what is actually inside your pipe.',
-              visual: 'Licensed Nashville plumber holding a live sewer scope monitor next to a cleanout.',
-              headline: '$79 Drain Clear + Free HD Scope',
-              copy: 'For $79 flat, our licensed Nashville plumbers clear your main line AND show you live HD camera footage of your pipe, or you pay $0.',
-              edge: 'Matches their strongest control while adding instant online arrival-window booking.',
-            },
-            {
-              trade: 'Plumbing',
-              format: 'Local Offer Card',
-              name: 'Same-Day Tankless + $600 Rebate',
-              hook: 'Ditch your rusty garage tank. Endless hot water installed same day.',
-              visual: 'Wall-mounted Navien tankless unit with "$45/Mo | $600 Rebate" price anchor.',
-              headline: 'Tankless From $45/Mo + $600 Off',
-              copy: 'Upgrade to a Navien tankless water heater from $45/mo with $0 down and claim up to $600 in Nashville utility rebates on our dedicated quote page.',
-              edge: 'Captures traffic their broken homepage link is currently wasting.',
-            },
-          ],
-          compliance: [
-            { risk: '"Secret $29 membership that fixes everything for free" clickbait copy', safe: '"$19/mo Home Care Plan: annual flush, priority 2-hour dispatch, and 15% off repairs"' },
-            { risk: '$600 utility rebate promised in ad but absent on homepage', safe: 'Dedicated tankless rebate page listing exact Nashville eligibility terms' },
-          ],
-          leak: {
-            severity: 'High',
-            bottleneck: '6 AM Cold-Shower Calls & Weekend Burst-Pipe Message Services',
-            impact: 'Emergency plumbing buyers call the next contractor in 90 seconds if a 6:30 AM or Sunday line goes to a message-taking service.',
-            fix: 'Deploy 24/7 AI live dispatch pickup and instant 30-second SMS qualification on all repipe, trenchless, and tankless lead forms.',
-          },
-        },
-      },
-      {
-        id: 'roofing',
-        name: 'Summit Shield Roofing (Atlanta, GA)',
-        shortTitle: 'Summit Shield Roofing',
-        tradeLabel: 'Roofing',
-        city: 'Atlanta, GA',
-        adCount: 10,
-        getAds: () => ROOFING_ADS,
-        battlecard: {
-          verdict: 'Summit Shield Roofing leads Atlanta with a high-trust 15-minute 4K drone inspection offer, but carries one severe insurance deductible-waiver compliance risk and suffers 48-hour scheduling backlogs after major hailstorms.',
-          dominant: 'No-ladder 4K drone storm inspection paired with $129/mo Class-4 retail replacement financing.',
-          fatigue: 'Risky "Free Insurance Roof" copy that threatens immediate Meta ad account suspension.',
-          whitespace: 'Compliant 4K storm documentation paired with 24/7 automated storm-surge call handling and 60-second satellite quotes.',
-          counterAds: [
-            {
-              trade: 'Roofing',
-              format: 'Static / Before-After',
-              name: '1-Day Atlanta Tear-Off Proof',
-              hook: 'See a full Atlanta roof replacement from 7 AM tear-off to 4 PM magnetic nail sweep.',
-              visual: 'Overhead 4K drone split-screen showing curled shingles vs fresh GAF Timberline HDZ.',
-              headline: '1-Day Roof Install | 50-Yr Warranty',
-              copy: '22-year-old curled shingles replaced in 9 hours flat with zero nails left in your driveway. Book your free written estimate in 30 seconds.',
-              edge: 'Pairs dramatic visual proof with a direct 30-second booking CTA.',
-            },
-            {
-              trade: 'Roofing',
-              format: '25s Technician Selfie Video',
-              name: 'Compliant 4K Drone Storm Audit',
-              hook: 'Skip out-of-state door knockers. Get a 15-minute 4K drone roof report free.',
-              visual: 'Local estimator launching a drone from an Atlanta driveway and showing a sample phone report.',
-              headline: 'Free 15-Min 4K Drone Report',
-              copy: 'Our local Atlanta crew flies a 4K drone over your roof in 15 minutes and texts you a timestamped photo report to review with your adjuster. Zero obligation.',
-              edge: 'Delivers high storm-lead volume with zero Meta policy ban risk.',
-            },
-            {
-              trade: 'Roofing',
-              format: 'Local Offer Card',
-              name: 'Class-4 Hail Roof Retail Financing',
-              hook: 'Insurance denied your roof claim? Upgrade to Class-4 shingles from $129/mo.',
-              visual: 'Clean architectural shingle card with "$129/Mo | $0 Down | 1-Day Install" grid.',
-              headline: 'Class-4 Roof $129/Mo | $0 Down',
-              copy: 'Full 1-day tear-off, GAF Timberline HDZ Class-4 shingles, and a magnetic nail sweep from $129/mo with $0 down and 12 months same-as-cash.',
-              edge: 'Captures denied-claim homeowners with instant 60-second SMS pre-qualification.',
-            },
-          ],
-          compliance: [
-            { risk: '"Your insurance company owes you a FREE roof + waive your deductible"', safe: '"Free 4K storm photo report to review with your insurance adjuster"' },
-            { risk: '60-second satellite quote ad linking to generic homepage', safe: 'Dedicated address-lookup satellite estimator landing page' },
-          ],
-          leak: {
-            severity: 'High',
-            bottleneck: 'Post-Storm Call Surges & Unworked Retail Financing Forms',
-            impact: 'When a hailstorm hits Atlanta, single office lines overflow into voicemail and homeowners book the first roofer who answers live.',
-            fix: 'Activate 24/7 AI storm-surge call answering to handle unlimited concurrent calls and book 4K drone inspections directly onto the calendar.',
-          },
-        },
-      },
-    ];
 
     const GROUPING_TABS = {
       Category: {
@@ -2191,7 +919,7 @@
     }
 
     // =========================================================================
-    // 4. BESPOKE HOME-SERVICE CREATIVE ARTWORK (WITH OPTIONAL REAL IMAGE)
+    // 4. REAL CREATIVE RENDERER (WITH CLEAN FALLBACK ON EXPIRED CDN IMAGES)
     // =========================================================================
     function TradeIcon({ type, color, size = 14 }) {
       const props = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: color, strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
@@ -2245,9 +973,8 @@
             </div>
           );
         }
-        const isGallery = size === 'gallery';
         return (
-          <div className={`w-full relative overflow-hidden bg-[#0F1419] ${isGallery ? 'aspect-[16/10]' : 'aspect-[16/10]'}`}>
+          <div className="w-full relative overflow-hidden bg-[#0F1419] aspect-[16/10]">
             <img
               src={ad.mediaUrl}
               alt={ad.headline}
@@ -2339,47 +1066,45 @@
     }
 
     // =========================================================================
-    // 5. MAIN APPLICATION (LIVE API + SUPABASE REALTIME + CURATED REPLAYS)
+    // 5. MAIN APPLICATION (100% REAL APIFY -> GEMINI -> SUPABASE REALTIME)
     // =========================================================================
     function App() {
       const [view, setView] = useState('landing');
       const [searchInput, setSearchInput] = useState('');
-      const [nicheSelect, setNicheSelect] = useState('All Trades');
+      const [nicheSelect, setNicheSelect] = useState('HVAC');
       const [searchError, setSearchError] = useState('');
       const [submitting, setSubmitting] = useState(false);
 
-      // Recent real Supabase scans
+      // Recent real Supabase scans ONLY (zero presets)
       const [recentRuns, setRecentRuns] = useState([]);
       const [runsLoaded, setRunsLoaded] = useState(false);
+      const [runsError, setRunsError] = useState('');
       const [realtimeClient, setRealtimeClient] = useState(null);
       const [realtimeStatus, setRealtimeStatus] = useState('offline'); // 'offline' | 'live' | 'polling'
 
       // Active run state
-      const [isLiveRun, setIsLiveRun] = useState(false);
       const [activeRunId, setActiveRunId] = useState(null);
       const [liveRunStatus, setLiveRunStatus] = useState('');
       const [liveRunError, setLiveRunError] = useState('');
-      const [liveRunCost, setLiveRunCost] = useState(null);
+      const [liveRunCost, setLiveRunCost] = useState(0);
       const [liveRunAnalyzedCount, setLiveRunAnalyzedCount] = useState(0);
 
-      const [runTitle, setRunTitle] = useState(PRESETS[0].shortTitle);
-      const [runTradeBadge, setRunTradeBadge] = useState(PRESETS[0].tradeLabel);
-      const [runAds, setRunAds] = useState(ALL_TRADES_MIX);
-      const [activeBattlecard, setActiveBattlecard] = useState(PRESETS[0].battlecard);
+      const [runTitle, setRunTitle] = useState('');
+      const [runTradeBadge, setRunTradeBadge] = useState('HVAC');
+      const [runAds, setRunAds] = useState([]);
+      const [activeBattlecard, setActiveBattlecard] = useState(null);
 
       // Workspace & sorting state
       const [workspaceTab, setWorkspaceTab] = useState('teardown'); // 'teardown' | 'battlecard'
       const [stagePhase, setStagePhase] = useState('vortex'); // 'vortex' | 'sorting' | 'done'
       const [vortexProgress, setVortexProgress] = useState(0);
       const [groupTab, setGroupTab] = useState('Category');
-      const [sortedCount, setSortedCount] = useState(0);
       const [elapsedSec, setElapsedSec] = useState(0);
-      const [jps, setJps] = useState(0);
-      const [selectedAdId, setSelectedAdId] = useState(ALL_TRADES_MIX[0].id);
+      const [selectedAdId, setSelectedAdId] = useState(null);
       const [hoveredAdId, setHoveredAdId] = useState(null);
       const [pulsedBucket, setPulsedBucket] = useState(null);
 
-      // Parabolic flying card state
+      // Parabolic flying card state (driven strictly by real analyzed ads arriving)
       const [flyingCard, setFlyingCard] = useState(null);
 
       // Gallery filters & toast
@@ -2392,7 +1117,6 @@
       const inspectorRef = useRef(null);
       const mousePosRef = useRef({ x: 0, y: 0, active: false });
       const rippleRef = useRef({ id: 0, x: 0, y: 0 });
-      const timersRef = useRef([]);
       const flyRafRef = useRef(0);
       const toastTimerRef = useRef(null);
       const realtimeChannelRef = useRef(null);
@@ -2402,18 +1126,14 @@
       const runStartTsRef = useRef(0);
       const stageDimsRef = useRef(stageDims);
       const groupTabRef = useRef(groupTab);
-      const runAdsRef = useRef(runAds);
-      const runTradeBadgeRef = useRef(runTradeBadge);
 
       useEffect(() => { stageDimsRef.current = stageDims; }, [stageDims]);
       useEffect(() => { groupTabRef.current = groupTab; }, [groupTab]);
-      useEffect(() => { runAdsRef.current = runAds; }, [runAds]);
-      useEffect(() => { runTradeBadgeRef.current = runTradeBadge; }, [runTradeBadge]);
 
       const showToast = useCallback((msg) => {
         setToastMsg(msg);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = setTimeout(() => setToastMsg(''), 2200);
+        toastTimerRef.current = setTimeout(() => setToastMsg(''), 2600);
       }, []);
 
       const cleanupLiveWatchers = useCallback(() => {
@@ -2425,34 +1145,34 @@
           clearInterval(liveClockRef.current);
           liveClockRef.current = null;
         }
+        if (flyRafRef.current) {
+          cancelAnimationFrame(flyRafRef.current);
+          flyRafRef.current = 0;
+        }
+        setFlyingCard(null);
         if (realtimeChannelRef.current && realtimeClient) {
           try { realtimeClient.removeChannel(realtimeChannelRef.current); } catch (_) {}
           realtimeChannelRef.current = null;
         }
       }, [realtimeClient]);
 
-      const clearAllTimers = useCallback(() => {
-        timersRef.current.forEach((t) => {
-          clearTimeout(t);
-          clearInterval(t);
-        });
-        timersRef.current = [];
-        if (flyRafRef.current) cancelAnimationFrame(flyRafRef.current);
-        setFlyingCard(null);
-      }, []);
-
-      // Load public Realtime config + Recent Scans from real backend
+      // Load real saved scans from Supabase via Express
       const loadRecentRuns = useCallback(async () => {
         try {
+          setRunsError('');
           const res = await fetch(withAuthUrl('/api/ad-analyzer-runs'), { credentials: 'same-origin' });
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) {
+            setRecentRuns([]);
+            setRunsError(data.error || `Could not load scans (HTTP ${res.status}).`);
             setRunsLoaded(true);
             return;
           }
-          const data = await res.json();
           setRecentRuns(Array.isArray(data) ? data : []);
           setRunsLoaded(true);
-        } catch (_) {
+        } catch (err) {
+          setRecentRuns([]);
+          setRunsError(String(err.message || err));
           setRunsLoaded(true);
         }
       }, []);
@@ -2477,11 +1197,9 @@
         return () => { cancelled = true; };
       }, [loadRecentRuns]);
 
-      // Escape key returns to search from View 2
       useEffect(() => {
         const onKeyDown = (e) => {
           if (e.key === 'Escape' && view === 'workspace') {
-            clearAllTimers();
             cleanupLiveWatchers();
             setView('landing');
             loadRecentRuns();
@@ -2489,9 +1207,8 @@
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-      }, [view, clearAllTimers, cleanupLiveWatchers, loadRecentRuns]);
+      }, [view, cleanupLiveWatchers, loadRecentRuns]);
 
-      // Measure stage container
       useEffect(() => {
         const measure = () => {
           if (!stageBodyRef.current) return;
@@ -2504,6 +1221,8 @@
         window.addEventListener('resize', measure);
         return () => window.removeEventListener('resize', measure);
       }, [view, workspaceTab]);
+
+      useEffect(() => () => cleanupLiveWatchers(), [cleanupLiveWatchers]);
 
       const activeGroup = GROUPING_TABS[groupTab];
 
@@ -2592,71 +1311,6 @@
         flyRafRef.current = requestAnimationFrame(tick);
       }, []);
 
-      const startSequence = useCallback((adsList, skipVortex = false) => {
-        clearAllTimers();
-        cleanupLiveWatchers();
-        setStagePhase(skipVortex ? 'sorting' : 'vortex');
-        setVortexProgress(skipVortex ? 100 : 0);
-        setSortedCount(0);
-        setElapsedSec(0);
-        setJps(0);
-        setSelectedAdId(adsList[0]?.id || null);
-
-        const t0 = performance.now();
-        const clock = setInterval(() => {
-          const sec = (performance.now() - t0) / 1000;
-          setElapsedSec(sec);
-          if (!skipVortex) {
-            setVortexProgress(Math.min(100, (sec / 2.4) * 100));
-          }
-        }, 50);
-        timersRef.current.push(clock);
-
-        const beginSort = () => {
-          setStagePhase('sorting');
-          setVortexProgress(100);
-          let i = 0;
-          const stepTimer = setInterval(() => {
-            if (i < adsList.length) {
-              const positions = getBucketPositions(adsList, groupTabRef.current, stageDimsRef.current);
-              const targetPos = positions[i];
-              const isMobile = stageDimsRef.current.w < 768;
-              const fromPos = {
-                x: (isMobile ? stageDimsRef.current.w * 0.5 : stageDimsRef.current.w * 0.13) - 42,
-                y: stageDimsRef.current.h * 0.52 - 27,
-                rot: ((i * 11) % 23) - 11,
-              };
-              if (targetPos) {
-                launchParabolicFlight(adsList[i], fromPos, targetPos);
-              }
-            }
-            i += 1;
-            setSortedCount(i);
-            setJps(24 + ((i * 3) % 8));
-            if (adsList[i - 1]) setSelectedAdId(adsList[i - 1].id);
-            if (i >= adsList.length) {
-              clearInterval(stepTimer);
-              clearInterval(clock);
-              setStagePhase('done');
-              setJps(0);
-            }
-          }, 240);
-          timersRef.current.push(stepTimer);
-        };
-
-        if (skipVortex) {
-          beginSort();
-        } else {
-          const vTimer = setTimeout(beginSort, 2400);
-          timersRef.current.push(vTimer);
-        }
-      }, [clearAllTimers, cleanupLiveWatchers, getBucketPositions, launchParabolicFlight]);
-
-      useEffect(() => () => {
-        clearAllTimers();
-        cleanupLiveWatchers();
-      }, [clearAllTimers, cleanupLiveWatchers]);
-
       const applyLiveRunSnapshot = useCallback((runRow, rawAdRows) => {
         if (!runRow) return;
         const tradeLabel = displayTradeFromNiche(runRow.niche);
@@ -2666,40 +1320,46 @@
         setLiveRunError(runRow.error_message || '');
         setLiveRunCost(Number(runRow.total_cost_usd || 0));
 
-        const mappedAds = (Array.isArray(rawAdRows) ? rawAdRows : []).map((r) => mapDbAdToUiAd(r, runRow.target_geo));
-        const analyzedAds = mappedAds.filter((a) => a.status === 'analyzed');
-        const analyzedCount = Math.max(Number(runRow.analyzed_count || 0), analyzedAds.length);
-        setLiveRunAnalyzedCount(analyzedCount);
+        const mappedAds = Array.isArray(rawAdRows)
+          ? rawAdRows.map((r) => mapDbAdToUiAd(r, runRow.target_geo))
+          : null;
 
-        if (mappedAds.length > 0) {
-          setRunAds(mappedAds);
-          setSelectedAdId((prev) => (mappedAds.some((a) => a.id === prev) ? prev : mappedAds[0].id));
-          setStagePhase((prev) => (prev === 'vortex' ? 'sorting' : prev));
-          setVortexProgress(runRow.status === 'completed' ? 100 : Math.min(95, Math.max(25, Math.round((analyzedCount / Math.max(1, mappedAds.length)) * 100))));
+        if (mappedAds) {
+          const analyzedAds = mappedAds.filter((a) => a.status === 'analyzed');
+          const analyzedCount = Math.max(Number(runRow.analyzed_count || 0), analyzedAds.length);
+          setLiveRunAnalyzedCount(analyzedCount);
 
-          // Trigger flight animation for newly analyzed live ads
-          const newest = mappedAds.find((a) => a.status === 'analyzed' && !animatedLiveIdsRef.current.has(a.id));
-          if (newest) {
-            animatedLiveIdsRef.current.add(newest.id);
-            const idx = mappedAds.findIndex((a) => a.id === newest.id);
-            const positions = getBucketPositions(mappedAds, groupTabRef.current, stageDimsRef.current);
-            const targetPos = positions[idx];
-            const isMobile = stageDimsRef.current.w < 768;
-            if (targetPos) {
-              launchParabolicFlight(
-                newest,
-                {
-                  x: (isMobile ? stageDimsRef.current.w * 0.5 : stageDimsRef.current.w * 0.13) - 42,
-                  y: stageDimsRef.current.h * 0.52 - 27,
-                  rot: ((idx * 11) % 23) - 11,
-                },
-                targetPos
-              );
+          if (mappedAds.length > 0) {
+            setRunAds(mappedAds);
+            setSelectedAdId((prev) => (mappedAds.some((a) => a.id === prev) ? prev : mappedAds[0].id));
+            if (runRow.status !== 'completed' && runRow.status !== 'failed') {
+              setStagePhase('sorting');
+              setVortexProgress(Math.min(95, Math.max(35, Math.round((analyzedCount / mappedAds.length) * 100))));
             }
-            setSelectedAdId(newest.id);
-          }
 
-          setSortedCount(runRow.status === 'completed' ? mappedAds.length : analyzedAds.length);
+            const newest = mappedAds.find((a) => a.status === 'analyzed' && !animatedLiveIdsRef.current.has(a.id));
+            if (newest) {
+              animatedLiveIdsRef.current.add(newest.id);
+              const idx = mappedAds.findIndex((a) => a.id === newest.id);
+              const positions = getBucketPositions(mappedAds, groupTabRef.current, stageDimsRef.current);
+              const targetPos = positions[idx];
+              const isMobile = stageDimsRef.current.w < 768;
+              if (targetPos) {
+                launchParabolicFlight(
+                  newest,
+                  {
+                    x: (isMobile ? stageDimsRef.current.w * 0.5 : stageDimsRef.current.w * 0.13) - 42,
+                    y: stageDimsRef.current.h * 0.52 - 27,
+                    rot: ((idx * 11) % 23) - 11,
+                  },
+                  targetPos
+                );
+              }
+              setSelectedAdId(newest.id);
+            }
+          }
+        } else {
+          setLiveRunAnalyzedCount((prev) => Math.max(prev, Number(runRow.analyzed_count || 0)));
         }
 
         const mappedBc = mapDbBattlecardToUi(runRow.battlecard, tradeLabel);
@@ -2710,7 +1370,6 @@
         if (runRow.status === 'completed' || runRow.status === 'failed') {
           setStagePhase('done');
           setVortexProgress(100);
-          setJps(0);
           if (liveClockRef.current) {
             clearInterval(liveClockRef.current);
             liveClockRef.current = null;
@@ -2738,35 +1397,19 @@
       }, [getBucketPositions, launchParabolicFlight, loadRecentRuns]);
 
       const startLiveTracking = useCallback((runId) => {
-        clearAllTimers();
         cleanupLiveWatchers();
         animatedLiveIdsRef.current = new Set();
-        setIsLiveRun(true);
         setActiveRunId(runId);
         setLiveRunStatus('scraping');
         setLiveRunError('');
         setLiveRunCost(0);
         setLiveRunAnalyzedCount(0);
         setRunAds([]);
-        setActiveBattlecard({
-          verdict: 'Synthesizing executive battlecard once ad audits finish...',
-          dominant: 'Analyzing active competitor creatives...',
-          fatigue: 'Checking variation clones and template repetition...',
-          whitespace: 'Identifying untapped local positioning...',
-          counterAds: [],
-          compliance: [],
-          leak: {
-            severity: 'Medium',
-            bottleneck: 'Evaluating landing pages and response leaks...',
-            impact: 'Pending completion of Gemini Strategist pass.',
-            fix: 'Pending audit output.',
-          },
-        });
+        setSelectedAdId(null);
+        setActiveBattlecard(null);
         setStagePhase('vortex');
         setVortexProgress(15);
-        setSortedCount(0);
         setElapsedSec(0);
-        setJps(0);
         runStartTsRef.current = performance.now();
 
         liveClockRef.current = setInterval(() => {
@@ -2785,12 +1428,9 @@
         };
 
         fetchSnapshot();
-
-        // Safety-net polling every 2.5s (even if Realtime WebSocket is blocked or delayed)
         pollIntervalRef.current = setInterval(fetchSnapshot, 2500);
         setRealtimeStatus('polling');
 
-        // Primary live stream: Supabase Realtime postgres_changes
         if (realtimeClient) {
           const channel = realtimeClient
             .channel(`ad-intel-${runId}`)
@@ -2816,16 +1456,14 @@
             });
           realtimeChannelRef.current = channel;
         }
-      }, [applyLiveRunSnapshot, clearAllTimers, cleanupLiveWatchers, realtimeClient]);
+      }, [applyLiveRunSnapshot, cleanupLiveWatchers, realtimeClient]);
 
       const openRealRun = async (runSummary) => {
-        clearAllTimers();
         cleanupLiveWatchers();
         setSearchError('');
         setWorkspaceTab('teardown');
         setGalleryStatusFilter('All Ads');
         setGalleryTradeFilter('All');
-        setIsLiveRun(true);
         setActiveRunId(runSummary.id);
         setRunTitle(runSummary.query_brand || 'Saved Scan');
         setRunTradeBadge(displayTradeFromNiche(runSummary.niche));
@@ -2840,49 +1478,29 @@
           const res = await fetch(withAuthUrl(`/api/ad-analyzer-runs/${encodeURIComponent(runSummary.id)}`), {
             credentials: 'same-origin',
           });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
           const mappedAds = (data.ads || []).map((r) => mapDbAdToUiAd(r, data.run?.target_geo));
           const tradeLabel = displayTradeFromNiche(data.run?.niche);
           setLiveRunStatus(data.run?.status || 'completed');
           setLiveRunError(data.run?.error_message || '');
           setLiveRunCost(Number(data.run?.total_cost_usd || 0));
-          setLiveRunAnalyzedCount(Number(data.run?.analyzed_count || mappedAds.length));
+          setLiveRunAnalyzedCount(Number(data.run?.analyzed_count || mappedAds.filter((a) => a.status === 'analyzed').length));
           setRunAds(mappedAds);
-          const mappedBc = mapDbBattlecardToUi(data.run?.battlecard, tradeLabel);
-          if (mappedBc) setActiveBattlecard(mappedBc);
-          if (mappedAds.length > 0) {
-            setTimeout(() => startSequence(mappedAds, false), 40);
+          setSelectedAdId(mappedAds[0]?.id || null);
+          setActiveBattlecard(mapDbBattlecardToUi(data.run?.battlecard, tradeLabel));
+          if (data.run?.started_at && data.run?.completed_at) {
+            setElapsedSec(Math.max(0.1, (Date.parse(data.run.completed_at) - Date.parse(data.run.started_at)) / 1000));
           } else {
-            setStagePhase('done');
+            setElapsedSec(0);
           }
+          setStagePhase('done');
+          setVortexProgress(100);
         } catch (err) {
+          setLiveRunStatus('failed');
           setLiveRunError(String(err.message || err));
           setStagePhase('done');
         }
-      };
-
-      const launchPreset = (preset) => {
-        clearAllTimers();
-        cleanupLiveWatchers();
-        setIsLiveRun(false);
-        setActiveRunId(null);
-        setLiveRunStatus('');
-        setLiveRunError('');
-        setLiveRunCost(null);
-        setLiveRunAnalyzedCount(0);
-        setSearchError('');
-
-        const ads = preset.getAds();
-        setRunTitle(preset.shortTitle);
-        setRunTradeBadge(preset.tradeLabel);
-        setRunAds(ads);
-        setActiveBattlecard(preset.battlecard);
-        setWorkspaceTab('teardown');
-        setGalleryStatusFilter('All Ads');
-        setGalleryTradeFilter('All');
-        setView('workspace');
-        setTimeout(() => startSequence(ads, false), 40);
       };
 
       const handleCustomSearch = async (e) => {
@@ -2890,8 +1508,7 @@
         setSearchError('');
         const q = searchInput.trim();
         if (!q) {
-          const match = PRESETS.find((p) => p.tradeLabel === nicheSelect) || PRESETS[0];
-          launchPreset(match);
+          setSearchError('Enter a competitor name or paste a Meta Ad Library URL.');
           return;
         }
 
@@ -2932,7 +1549,7 @@
           setGalleryStatusFilter('All Ads');
           setGalleryTradeFilter('All');
           setView('workspace');
-          showToast('Live scan started — streaming updates');
+          showToast('Live scan started — scraping Apify & auditing with Gemini');
           setTimeout(() => startLiveTracking(data.run_id), 40);
         } catch (err) {
           setSearchError(String(err.message || err));
@@ -2946,9 +1563,9 @@
         const counts = {};
         activeGroup.buckets.forEach((b) => { counts[b.name] = 0; });
         if (stagePhase !== 'vortex') {
-          const sliceAds = isLiveRun && liveRunStatus !== 'completed'
-            ? runAds.filter((a) => a.status === 'analyzed')
-            : runAds.slice(0, sortedCount);
+          const sliceAds = liveRunStatus === 'completed'
+            ? runAds
+            : runAds.filter((a) => a.status === 'analyzed');
           sliceAds.forEach((ad) => {
             const val = ad[activeGroup.field];
             if (counts[val] !== undefined) counts[val] += 1;
@@ -2956,7 +1573,7 @@
           });
         }
         return counts;
-      }, [runAds, sortedCount, stagePhase, activeGroup, isLiveRun, liveRunStatus]);
+      }, [runAds, stagePhase, activeGroup, liveRunStatus]);
 
       const selectedAd = useMemo(
         () => runAds.find((a) => a.id === selectedAdId) || runAds[0] || null,
@@ -2973,11 +1590,6 @@
         [runAds]
       );
 
-      const totalCost = useMemo(() => {
-        if (isLiveRun && liveRunCost !== null) return liveRunCost;
-        return runAds.slice(0, sortedCount).reduce((sum, a) => sum + Number(a.costUsd || 0), 0);
-      }, [isLiveRun, liveRunCost, runAds, sortedCount]);
-
       const filteredGallery = useMemo(() => {
         return runAds.filter((a) => {
           if (galleryTradeFilter !== 'All' && a.trade !== galleryTradeFilter) return false;
@@ -2988,15 +1600,12 @@
         });
       }, [runAds, galleryStatusFilter, galleryTradeFilter]);
 
-      const totalRecentCount = recentRuns.length + PRESETS.length;
-
       // =======================================================================
-      // VIEW 1: MINIMAL SEARCH LANDING PAGE
+      // VIEW 1: MINIMAL SEARCH LANDING PAGE (REAL RECENT SEARCHES ONLY)
       // =======================================================================
       if (view === 'landing') {
         return (
           <div className="min-h-screen bg-[#F7F6F2] text-[#111214] flex flex-col animate-view-enter">
-            {/* Dark Hero Header */}
             <header className="bg-[#090A0C] text-white border-b border-[#1B1E23]">
               <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between border-b border-[#1B1E23]">
                 <div className="flex items-center gap-3">
@@ -3010,7 +1619,7 @@
                 </div>
                 <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[#A1A1AA]">
                   <span className="w-2 h-2 rounded-full bg-[#22C55E] animate-pulse-dot" />
-                  <span className="hidden sm:inline">META AD LIBRARY | HOME SERVICES</span>
+                  <span className="hidden sm:inline">META AD LIBRARY | APIFY + GEMINI</span>
                   <span className="sm:hidden">LIVE</span>
                 </div>
               </div>
@@ -3033,7 +1642,6 @@
               </div>
             </header>
 
-            {/* Light Search & Presets Band */}
             <main className="flex-1 max-w-6xl w-full mx-auto px-5 sm:px-8 -mt-6 pb-14 space-y-8">
               <div className="space-y-2.5">
                 <form
@@ -3066,10 +1674,10 @@
                     aria-label="Select trade niche"
                     className="min-h-[44px] px-3.5 py-2.5 text-sm font-medium bg-[#F7F6F2] text-[#111214] border border-[#E4E2DC] rounded-lg focus:bg-white focus:border-[#111214] focus:outline-none"
                   >
-                    <option value="All Trades">All Trades</option>
                     <option value="HVAC">HVAC</option>
                     <option value="Plumbing">Plumbing</option>
                     <option value="Roofing">Roofing</option>
+                    <option value="All Trades">All Trades</option>
                   </select>
                   <button
                     type="submit"
@@ -3090,84 +1698,69 @@
                 )}
               </div>
 
-              {/* Recent Searches Compact List (Real Supabase Scans + Curated Presets) */}
               <section className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-[#E4E2DC] flex items-center justify-between">
                   <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#78716C] font-semibold">
                     RECENT SEARCHES
                   </span>
                   <span className="font-mono text-[11px] text-[#78716C]">
-                    {runsLoaded ? `${recentRuns.length} live scans | 4 curated agency presets` : `${totalRecentCount} scans`}
+                    {runsLoaded ? `${recentRuns.length} saved scan${recentRuns.length === 1 ? '' : 's'}` : 'Loading...'}
                   </span>
                 </div>
-                <div className="divide-y divide-[#E4E2DC]">
-                  {recentRuns.map((run) => (
-                    <div
-                      key={run.id}
-                      onClick={() => openRealRun(run)}
-                      className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F7F6F2] cursor-pointer transition-colors"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-sans font-semibold text-sm text-[#111214]">
-                            {run.query_brand}
-                          </p>
-                          <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#DCFCE7] border border-[#BBF7D0] text-[#15803D]">
-                            {displayTradeFromNiche(run.niche)}
-                          </span>
-                          <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#F7F6F2] border border-[#E4E2DC] text-[#57534E]">
-                            {run.status}
-                          </span>
-                        </div>
-                        <p className="font-mono text-[11px] text-[#78716C] tabular-nums">
-                          {Number(run.analyzed_count || 0)}/{Number(run.total_ads_selected || 0)} ads | {run.target_geo || 'US Local Market'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openRealRun(run);
-                        }}
-                        className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-[#111214] text-white hover:bg-[#27272A] rounded-lg transition-colors self-start sm:self-auto shrink-0"
-                      >
-                        {run.status === 'completed' ? 'Open this scan' : 'Track live scan'}
-                      </button>
-                    </div>
-                  ))}
 
-                  {PRESETS.map((preset) => (
-                    <div
-                      key={preset.id}
-                      onClick={() => launchPreset(preset)}
-                      className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F7F6F2] cursor-pointer transition-colors"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-sans font-semibold text-sm text-[#111214]">
-                            {preset.name}
-                          </p>
-                          <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#F7F6F2] border border-[#E4E2DC] text-[#57534E]">
-                            {preset.tradeLabel}
-                          </span>
-                        </div>
-                        <p className="font-mono text-[11px] text-[#78716C] tabular-nums">
-                          {preset.adCount} active ads | {preset.city}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          launchPreset(preset);
-                        }}
-                        className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-[#111214] text-white hover:bg-[#27272A] rounded-lg transition-colors self-start sm:self-auto shrink-0"
+                {runsError ? (
+                  <div className="px-5 py-6 text-xs text-[#B91C1C] bg-[#FEF2F2]">
+                    {runsError}
+                  </div>
+                ) : !runsLoaded ? (
+                  <div className="px-5 py-10 text-center text-xs text-[#78716C] font-mono">
+                    Loading recent scans from Supabase...
+                  </div>
+                ) : recentRuns.length === 0 ? (
+                  <div className="px-5 py-12 text-center space-y-1.5">
+                    <p className="text-sm font-semibold text-[#111214]">No searches yet</p>
+                    <p className="text-xs text-[#78716C]">
+                      Enter a competitor name or paste a Meta Ad Library URL above to scrape via Apify and score with Gemini.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E4E2DC]">
+                    {recentRuns.map((run) => (
+                      <div
+                        key={run.id}
+                        onClick={() => openRealRun(run)}
+                        className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F7F6F2] cursor-pointer transition-colors"
                       >
-                        Replay this search
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-sans font-semibold text-sm text-[#111214]">
+                              {run.query_brand}
+                            </p>
+                            <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#DCFCE7] border border-[#BBF7D0] text-[#15803D]">
+                              {displayTradeFromNiche(run.niche)}
+                            </span>
+                            <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-[#F7F6F2] border border-[#E4E2DC] text-[#57534E]">
+                              {run.status}
+                            </span>
+                          </div>
+                          <p className="font-mono text-[11px] text-[#78716C] tabular-nums">
+                            {Number(run.analyzed_count || 0)}/{Number(run.total_ads_selected || 0)} ads | {run.target_geo || 'US Local Market'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRealRun(run);
+                          }}
+                          className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-[#111214] text-white hover:bg-[#27272A] rounded-lg transition-colors self-start sm:self-auto shrink-0"
+                        >
+                          {run.status === 'completed' ? 'Open scan' : 'Track live scan'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             </main>
           </div>
@@ -3178,27 +1771,25 @@
       // VIEW 2: LIVE WORKSPACE
       // =======================================================================
       const phaseHeadline = liveRunStatus === 'failed'
-        ? `Scan failed: ${liveRunError || 'Check API keys and logs'}`
+        ? `Scan failed: ${liveRunError || 'Check API keys and server logs'}`
         : stagePhase === 'vortex'
-          ? (isLiveRun && liveRunStatus === 'scraping'
-            ? 'Scraping Meta Ad Library creatives...'
-            : 'Indexing active creatives...')
+          ? (liveRunStatus === 'scraping'
+            ? 'Scraping live Meta Ad Library creatives via Apify...'
+            : 'Preparing ads for Gemini scoring...')
           : stagePhase === 'sorting'
-            ? (isLiveRun && liveRunStatus === 'synthesizing'
-              ? 'Synthesizing executive battlecard...'
-              : 'Classifying hooks & funnels...')
+            ? (liveRunStatus === 'synthesizing'
+              ? 'Synthesizing executive battlecard with Gemini...'
+              : 'Classifying hooks & funnels with Gemini...')
             : 'All ads sorted';
 
       return (
         <div className="min-h-screen bg-[#F7F6F2] text-[#111214] animate-view-enter">
-          {/* Compact Sticky Top Utility Bar */}
           <nav className="sticky top-0 z-40 bg-[#FFFFFF]/95 backdrop-blur border-b border-[#E4E2DC]">
             <div className="max-w-7xl mx-auto px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
                   onClick={() => {
-                    clearAllTimers();
                     cleanupLiveWatchers();
                     setView('landing');
                     loadRecentRuns();
@@ -3218,18 +1809,6 @@
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={runAds.length === 0}
-                  onClick={() => {
-                    setWorkspaceTab('teardown');
-                    startSequence(runAds, false);
-                  }}
-                  className="min-h-[44px] px-3.5 py-2 text-xs font-semibold bg-[#111214] text-white hover:bg-[#27272A] disabled:opacity-50 rounded-lg transition-colors"
-                >
-                  Replay Live Sort
-                </button>
-
                 <div className="inline-flex bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-0.5">
                   <button
                     type="button"
@@ -3259,18 +1838,17 @@
           </nav>
 
           <main className="max-w-7xl mx-auto px-4 sm:px-8 py-6 space-y-6">
-            {/* 6-Column Live Telemetry Strip */}
             <section
               aria-label="Live telemetry"
               className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[#E4E2DC]"
             >
               {[
-                { label: 'Ads read', val: isLiveRun && liveRunStatus !== 'completed' ? liveRunAnalyzedCount : (stagePhase === 'vortex' ? 0 : sortedCount) },
-                { label: 'Ad judgments', val: (isLiveRun && liveRunStatus !== 'completed' ? liveRunAnalyzedCount : (stagePhase === 'vortex' ? 0 : sortedCount)) * 17 },
+                { label: 'Ads read', val: liveRunAnalyzedCount },
+                { label: 'Ad judgments', val: liveRunAnalyzedCount * 17 },
                 { label: 'Advertisers', val: advertisersCount },
-                { label: 'Judgments / sec', val: isLiveRun && elapsedSec > 0 ? Math.round((liveRunAnalyzedCount * 17) / elapsedSec) : jps },
+                { label: 'Judgments / sec', val: elapsedSec > 0 ? Math.round((liveRunAnalyzedCount * 17) / elapsedSec) : 0 },
                 { label: 'Elapsed', val: `${elapsedSec.toFixed(1)}s` },
-                { label: 'Analysis cost', val: `$${totalCost.toFixed(4)}` },
+                { label: 'Analysis cost', val: `$${Number(liveRunCost || 0).toFixed(4)}` },
               ].map((kpi) => (
                 <div key={kpi.label} className="p-4">
                   <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#78716C]">
@@ -3283,7 +1861,6 @@
               ))}
             </section>
 
-            {/* TAB 1: LIVE TEARDOWN */}
             {workspaceTab === 'teardown' && (
               <div className="space-y-6">
                 <section className="stage-dot-grid rounded-xl border border-[#26282E] overflow-hidden text-white">
@@ -3297,7 +1874,7 @@
                       <span className="font-mono text-[#E4E4E7] truncate">
                         {phaseHeadline}
                       </span>
-                      {isLiveRun && realtimeStatus === 'live' && (
+                      {realtimeStatus === 'live' && (
                         <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#14532D]/60 text-[#4ADE80] border border-[#22C55E]/30 shrink-0">
                           REALTIME
                         </span>
@@ -3353,33 +1930,17 @@
                     />
 
                     {stagePhase === 'vortex' && (
-                      <>
-                        {!isLiveRun && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              startSequence(runAds, true);
-                            }}
-                            className="absolute top-3.5 right-4 z-20 min-h-[36px] px-3 py-1 text-[11px] font-mono text-[#A1A1AA] hover:text-white bg-[#141619]/90 border border-[#26282E] rounded-md transition-colors"
-                          >
-                            Skip
-                          </button>
-                        )}
-                        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-md z-20 text-center space-y-2.5 pointer-events-none">
-                          <p className="font-mono text-xs text-[#D4D4D8]">
-                            {isLiveRun
-                              ? `Pipeline status: ${liveRunStatus || 'scraping'} — waiting for ads from Apify & Gemini...`
-                              : 'Analyzing visual proof, offer math, and funnel leaks...'}
-                          </p>
-                          <div className="h-1 w-full bg-[#1B1E23] rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-[#4ADE80] transition-all duration-100"
-                              style={{ width: `${vortexProgress}%` }}
-                            />
-                          </div>
+                      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-md z-20 text-center space-y-2.5 pointer-events-none">
+                        <p className="font-mono text-xs text-[#D4D4D8]">
+                          {`Pipeline status: ${liveRunStatus || 'scraping'} — waiting for real ads from Apify & Gemini...`}
+                        </p>
+                        <div className="h-1 w-full bg-[#1B1E23] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#4ADE80] transition-all duration-100"
+                            style={{ width: `${vortexProgress}%` }}
+                          />
                         </div>
-                      </>
+                      </div>
                     )}
 
                     {stagePhase !== 'vortex' && (
@@ -3389,7 +1950,7 @@
                             UNSORTED
                           </span>
                           <span className="font-mono text-[11px] text-[#78716C] tabular-nums">
-                            {Math.max(0, runAds.length - sortedCount)}
+                            {runAds.filter((a) => a.status !== 'analyzed').length}
                           </span>
                         </div>
 
@@ -3429,9 +1990,7 @@
                     )}
 
                     {stagePhase !== 'vortex' && runAds.map((ad, idx) => {
-                      const isSorted = isLiveRun && liveRunStatus !== 'completed'
-                        ? ad.status === 'analyzed'
-                        : idx < sortedCount;
+                      const isSorted = liveRunStatus === 'completed' || ad.status === 'analyzed';
                       const pos = isSorted ? bucketPositions[idx] : pileCoords[idx];
                       if (!pos) return null;
                       const isHovered = hoveredAdId === ad.id;
@@ -3498,7 +2057,6 @@
                   </div>
                 </section>
 
-                {/* Split-Pane Decision Model Inspector */}
                 {selectedAd && (
                   <section
                     ref={inspectorRef}
@@ -3555,7 +2113,7 @@
                     <article className="lg:col-span-7 bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl p-5 sm:p-6 space-y-5">
                       <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#E4E2DC]">
                         <p className="font-mono text-[11px] text-[#57534E] tabular-nums">
-                          17 questions | 1 request | {selectedAd.latencyMs}ms | {selectedAd.tokens.toLocaleString()} tokens | ${selectedAd.costUsd.toFixed(5)}/ad
+                          {selectedAd.latencyMs ? `${selectedAd.latencyMs}ms` : 'Pending'} | ${selectedAd.costUsd.toFixed(5)}/ad{selectedAd.confidence != null ? ` | ${selectedAd.confidence}% conf` : ''}
                         </p>
                         <span
                           className={`font-mono text-[11px] font-semibold px-2.5 py-1 rounded border ${verdictBadgeClass(selectedAd.verdict)}`}
@@ -3566,19 +2124,16 @@
 
                       <div className="flex flex-wrap gap-2">
                         {[
-                          { label: selectedAd.hook, conf: selectedAd.confidence.hook },
-                          { label: selectedAd.visualAuth, conf: selectedAd.confidence.visual },
-                          { label: selectedAd.funnelType, conf: selectedAd.confidence.funnel },
-                          { label: selectedAd.stage, conf: selectedAd.confidence.stage },
-                        ].map((pill) => (
+                          selectedAd.hook,
+                          selectedAd.visualAuth,
+                          selectedAd.funnelType,
+                          selectedAd.stage,
+                        ].map((label) => (
                           <span
-                            key={pill.label}
+                            key={label}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F7F6F2] border border-[#E4E2DC] text-xs font-medium text-[#111214]"
                           >
-                            <span>{pill.label}</span>
-                            <span className="font-mono text-[11px] text-[#15803D] tabular-nums">
-                              {pill.conf}%
-                            </span>
+                            <span>{label}</span>
                           </span>
                         ))}
                       </div>
@@ -3660,18 +2215,17 @@
                           type="button"
                           onClick={() => {
                             copyToClipboard(selectedAd.counterHook);
-                            showToast('Counter-hook copied to clipboard');
+                            showToast('Takeaway copied to clipboard');
                           }}
                           className="min-h-[44px] px-4 py-2 text-xs font-semibold bg-[#111214] text-white hover:bg-[#27272A] rounded-lg shrink-0 transition-colors"
                         >
-                          Copy Counter-Hook
+                          Copy Takeaway
                         </button>
                       </div>
                     </article>
                   </section>
                 )}
 
-                {/* 4-Column Flagged Creative Gallery */}
                 {runAds.length > 0 && (
                   <section className="pt-4 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3758,7 +2312,7 @@
                               <div className="px-3.5 pb-3.5">
                                 <span
                                   className={`inline-block font-mono text-[10px] font-medium px-2 py-0.5 rounded ${
-                                    ad.funnelFlag === 'Needs human review'
+                                    ad.funnelFlag === 'Needs human review' || ad.funnelFlag === 'Audit failed'
                                       ? 'bg-[#FEE2E2] text-[#B91C1C]'
                                       : 'bg-[#FEF3C7] text-[#B45309]'
                                   }`}
@@ -3776,137 +2330,151 @@
               </div>
             )}
 
-            {/* TAB 2: AGENCY BATTLECARD & COUNTER-ADS */}
             {workspaceTab === 'battlecard' && (
-              <div className="space-y-6 animate-view-enter">
-                <section className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl p-6 space-y-5">
-                  <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#78716C]">
-                      EXECUTIVE VERDICT
-                    </p>
-                    <p className="text-base sm:text-lg font-medium text-[#111214] leading-relaxed">
-                      {activeBattlecard.verdict}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
-                    <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-4 space-y-1.5">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#78716C]">
-                        Dominant Offer Strategy
-                      </p>
-                      <p className="text-xs text-[#27272A] leading-relaxed">
-                        {activeBattlecard.dominant}
-                      </p>
-                    </div>
-                    <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-4 space-y-1.5">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#B45309]">
-                        Creative Fatigue Alert
-                      </p>
-                      <p className="text-xs text-[#27272A] leading-relaxed">
-                        {activeBattlecard.fatigue}
-                      </p>
-                    </div>
-                    <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-4 space-y-1.5">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#15803D]">
-                        Untapped Whitespace
-                      </p>
-                      <p className="text-xs text-[#27272A] leading-relaxed">
-                        {activeBattlecard.whitespace}
-                      </p>
-                    </div>
-                  </div>
+              !activeBattlecard ? (
+                <section className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl p-10 text-center space-y-2">
+                  <p className="text-sm font-semibold text-[#111214]">
+                    {liveRunStatus === 'failed'
+                      ? 'Battlecard unavailable because the scan failed.'
+                      : 'Synthesizing executive battlecard with Gemini...'}
+                  </p>
+                  <p className="text-xs text-[#78716C]">
+                    {liveRunStatus === 'failed'
+                      ? (liveRunError || 'Check your API keys and run the search again.')
+                      : 'Once ad audits finish, your 3 counter-ads, compliance flags, and conversion leak brief will appear here automatically.'}
+                  </p>
                 </section>
+              ) : (
+                <div className="space-y-6 animate-view-enter">
+                  <section className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl p-6 space-y-5">
+                    <div className="space-y-2">
+                      <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#78716C]">
+                        EXECUTIVE VERDICT
+                      </p>
+                      <p className="text-base sm:text-lg font-medium text-[#111214] leading-relaxed">
+                        {activeBattlecard.verdict}
+                      </p>
+                    </div>
 
-                <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                  {activeBattlecard.counterAds.map((c, idx) => (
-                    <article
-                      key={`${c.name}-${idx}`}
-                      className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl p-5 flex flex-col justify-between space-y-4"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between font-mono text-[10px] uppercase text-[#78716C]">
-                          <span>{c.trade} | 0{idx + 1}</span>
-                          <span className="px-2 py-0.5 rounded bg-[#F7F6F2] border border-[#E4E2DC] text-[#111214]">
-                            {c.format}
-                          </span>
-                        </div>
-                        <h3 className="font-display font-bold text-base text-[#111214]">
-                          {c.name}
-                        </h3>
-                        <p className="text-xs text-[#57534E] leading-relaxed">
-                          <strong className="text-[#111214]">0-3s Hook:</strong> {c.hook}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+                      <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-4 space-y-1.5">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#78716C]">
+                          Dominant Offer Strategy
                         </p>
-                        <p className="text-xs text-[#57534E] leading-relaxed">
-                          <strong className="text-[#111214]">Visual Direction:</strong> {c.visual}
-                        </p>
-                        <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-3.5 space-y-1.5">
-                          <p className="text-xs font-semibold text-[#111214]">{c.headline}</p>
-                          <p className="text-xs text-[#44403C] leading-relaxed">{c.copy}</p>
-                        </div>
-                        <p className="text-xs font-medium text-[#15803D]">
-                          Strategic edge: {c.edge}
+                        <p className="text-xs text-[#27272A] leading-relaxed">
+                          {activeBattlecard.dominant}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyToClipboard(`${c.headline}\n\n${c.copy}\n\nHook: ${c.hook}`);
-                          showToast(`Copied "${c.name}" to clipboard`);
-                        }}
-                        className="min-h-[44px] w-full py-2.5 text-xs font-semibold border border-[#111214] text-[#111214] hover:bg-[#111214] hover:text-white rounded-lg transition-colors"
+                      <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-4 space-y-1.5">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#B45309]">
+                          Creative Fatigue Alert
+                        </p>
+                        <p className="text-xs text-[#27272A] leading-relaxed">
+                          {activeBattlecard.fatigue}
+                        </p>
+                      </div>
+                      <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-4 space-y-1.5">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#15803D]">
+                          Untapped Whitespace
+                        </p>
+                        <p className="text-xs text-[#27272A] leading-relaxed">
+                          {activeBattlecard.whitespace}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    {activeBattlecard.counterAds.map((c, idx) => (
+                      <article
+                        key={`${c.name}-${idx}`}
+                        className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl p-5 flex flex-col justify-between space-y-4"
                       >
-                        Copy Ad Concept
-                      </button>
-                    </article>
-                  ))}
-                </section>
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between font-mono text-[10px] uppercase text-[#78716C]">
+                            <span>{c.trade} | 0{idx + 1}</span>
+                            <span className="px-2 py-0.5 rounded bg-[#F7F6F2] border border-[#E4E2DC] text-[#111214]">
+                              {c.format}
+                            </span>
+                          </div>
+                          <h3 className="font-display font-bold text-base text-[#111214]">
+                            {c.name}
+                          </h3>
+                          <p className="text-xs text-[#57534E] leading-relaxed">
+                            <strong className="text-[#111214]">0-3s Hook:</strong> {c.hook}
+                          </p>
+                          <p className="text-xs text-[#57534E] leading-relaxed">
+                            <strong className="text-[#111214]">Visual Direction:</strong> {c.visual}
+                          </p>
+                          <div className="bg-[#F7F6F2] border border-[#E4E2DC] rounded-lg p-3.5 space-y-1.5">
+                            <p className="text-xs font-semibold text-[#111214]">{c.headline}</p>
+                            <p className="text-xs text-[#44403C] leading-relaxed">{c.copy}</p>
+                          </div>
+                          <p className="text-xs font-medium text-[#15803D]">
+                            Strategic edge: {c.edge}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            copyToClipboard(`${c.headline}\n\n${c.copy}\n\nHook: ${c.hook}`);
+                            showToast(`Copied "${c.name}" to clipboard`);
+                          }}
+                          className="min-h-[44px] w-full py-2.5 text-xs font-semibold border border-[#111214] text-[#111214] hover:bg-[#111214] hover:text-white rounded-lg transition-colors"
+                        >
+                          Copy Ad Concept
+                        </button>
+                      </article>
+                    ))}
+                  </section>
 
-                <section className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-[#E4E2DC]">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#B91C1C] font-semibold">
-                      COMPLIANCE RED FLAGS
-                    </p>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-[#F7F6F2] border-b border-[#E4E2DC] font-mono text-[10px] uppercase text-[#78716C]">
-                          <th className="py-2.5 px-5 font-semibold">Risk Found</th>
-                          <th className="py-2.5 px-5 font-semibold">Compliant Alternative</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E4E2DC] text-xs">
-                        {activeBattlecard.compliance.map((row, idx) => (
-                          <tr key={idx}>
-                            <td className="py-3.5 px-5 text-[#B91C1C] font-medium">{row.risk}</td>
-                            <td className="py-3.5 px-5 text-[#15803D] font-medium">{row.safe}</td>
+                  <section className="bg-[#FFFFFF] border border-[#E4E2DC] rounded-xl overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-[#E4E2DC]">
+                      <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#B91C1C] font-semibold">
+                        COMPLIANCE RED FLAGS
+                      </p>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-[#F7F6F2] border-b border-[#E4E2DC] font-mono text-[10px] uppercase text-[#78716C]">
+                            <th className="py-2.5 px-5 font-semibold">Risk Found</th>
+                            <th className="py-2.5 px-5 font-semibold">Compliant Alternative</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4E2DC] text-xs">
+                          {activeBattlecard.compliance.map((row, idx) => (
+                            <tr key={idx}>
+                              <td className="py-3.5 px-5 text-[#B91C1C] font-medium">{row.risk}</td>
+                              <td className="py-3.5 px-5 text-[#15803D] font-medium">{row.safe}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
 
-                <section className="bg-[#111214] text-white rounded-xl p-6 space-y-3 border border-[#26282E]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#A1A1AA]">
-                      DOWNSTREAM CONVERSION LEAK BRIEF
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold px-2.5 py-1 rounded bg-[#B45309] text-white">
-                      Severity: {activeBattlecard.leak.severity}
-                    </span>
-                  </div>
-                  <h3 className="font-display font-bold text-lg text-white">
-                    {activeBattlecard.leak.bottleneck}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
-                    {activeBattlecard.leak.impact}
-                  </p>
-                  <p className="text-xs sm:text-sm text-[#4ADE80] pt-1 font-medium">
-                    Recommended Operational Fix: {activeBattlecard.leak.fix}
-                  </p>
-                </section>
-              </div>
+                  <section className="bg-[#111214] text-white rounded-xl p-6 space-y-3 border border-[#26282E]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#A1A1AA]">
+                        DOWNSTREAM CONVERSION LEAK BRIEF
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold px-2.5 py-1 rounded bg-[#B45309] text-white">
+                        Severity: {activeBattlecard.leak.severity}
+                      </span>
+                    </div>
+                    <h3 className="font-display font-bold text-lg text-white">
+                      {activeBattlecard.leak.bottleneck}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
+                      {activeBattlecard.leak.impact}
+                    </p>
+                    <p className="text-xs sm:text-sm text-[#4ADE80] pt-1 font-medium">
+                      Recommended Operational Fix: {activeBattlecard.leak.fix}
+                    </p>
+                  </section>
+                </div>
+              )
             )}
           </main>
 
